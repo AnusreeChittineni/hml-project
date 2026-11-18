@@ -1,0 +1,15 @@
+torch>=2.3
+torchvision>=0.18
+transformers>=4.45
+datasets>=2.19
+numpy
+pandas
+scipy
+scikit-learn
+matplotlib
+pillow>=10.1
+pyyaml
+requests
+tqdm
+pytest
+truststore  # use the OS certificate store for downloads (fixes SSL errors behind proxies)

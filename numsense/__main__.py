@@ -1,0 +1,124 @@
+"""CLI.
+
+  python -m numsense stimuli  -c configs/default.yaml   # render synthetic stimuli
+  python -m numsense data     -c configs/default.yaml   # download / convert real datasets
+  python -m numsense extract  -c configs/default.yaml   # cache layer activations per model
+  python -m numsense analyze  -c configs/default.yaml   # tables, figures, report.md
+  python -m numsense all      -c configs/default.yaml   # everything
+  python -m numsense preview  -c configs/default.yaml   # contact sheet of stimuli per unit
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+
+import pandas as pd
+
+from .config import load_config, rel, run_dir, seed_everything
+
+
+def build_manifest(cfg, force=False) -> pd.DataFrame:
+    from .datasets import fetch_all
+    from .stimuli.build import build_synthetic
+
+    parts = [build_synthetic(cfg, force)]
+    ext = fetch_all(cfg, force)
+    if not ext.empty:
+        parts.append(ext)
+    man = pd.concat(parts, ignore_index=True)
+    for c in ["variant", "scene_id", "set_number", "symbol_number", "distractor_number", "category",
+              "item", "arrangement", "group_size", "n_groups"]:
+        if c not in man:
+            man[c] = pd.NA
+    man["number"] = man["number"].astype(int)
+    # sets in natural datasets: set_number = number (keeps scene code uniform)
+    man.loc[man["format"] == "set", "set_number"] = man.loc[man["format"] == "set", "number"]
+    path = run_dir(cfg) / "manifest.csv"
+    man.to_csv(path, index=False)
+    print(f"[manifest] {len(man)} rows -> {rel(path)}")
+    print(man.groupby("unit")["number"].agg(["count", "min", "max"]).to_string())
+    return man
+
+
+def load_manifest(cfg) -> pd.DataFrame:
+    p = run_dir(cfg) / "manifest.csv"
+    if not p.exists():
+        raise SystemExit("no manifest yet: run `python -m numsense data` (or `all`) first")
+    return pd.read_csv(p)
+
+
+def preview(cfg, man, per_unit=8):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from PIL import Image
+
+    from .config import resolve
+
+    units = sorted(man["unit"].unique())
+    fig, axes = plt.subplots(len(units), per_unit, figsize=(per_unit * 1.3, len(units) * 1.4), squeeze=False)
+    for r, u in enumerate(units):
+        sub = man[(man["unit"] == u) & (man["variant"].isna() | (man["variant"] == "full"))]
+        sub = sub.sample(min(per_unit, len(sub)), random_state=0).sort_values("number")
+        for c in range(per_unit):
+            ax = axes[r][c]
+            ax.axis("off")
+            if c < len(sub):
+                row = sub.iloc[c]
+                ax.imshow(Image.open(resolve(row["image_path"])).convert("RGB"))
+                ax.set_title(f"n={row['number']}" + (f" / sym={int(row['symbol_number'])}" if pd.notna(row.get("symbol_number")) and row["format"] == "scene" else ""), fontsize=6)
+        axes[r][0].text(-0.1, 0.5, u, transform=axes[r][0].transAxes, ha="right", va="center", fontsize=7)
+    fig.tight_layout()
+    out = run_dir(cfg) / "stimuli_preview.png"
+    fig.savefig(out, dpi=110, bbox_inches="tight")
+    print(f"[preview] {rel(out)}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="numsense")
+    ap.add_argument("cmd", choices=["stimuli", "data", "train-counter", "extract", "vlm", "analyze", "all", "preview"])
+    ap.add_argument("-c", "--config", default="configs/default.yaml")
+    ap.add_argument("--force", action="store_true", help="rebuild cached stimuli / features")
+    ap.add_argument("--keep-awake", action="store_true",
+                    help="Windows: block idle sleep while this process runs (released automatically on exit)")
+    a = ap.parse_args(argv)
+    if a.keep_awake and sys.platform == "win32":
+        import ctypes
+
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    cfg = load_config(a.config)
+    seed_everything(cfg["seed"])
+    if a.cmd == "stimuli":
+        from .stimuli.build import build_synthetic
+
+        build_synthetic(cfg, a.force)
+        return
+    if a.cmd in ("data", "all"):
+        man = build_manifest(cfg, a.force)
+    else:
+        man = load_manifest(cfg)
+    if a.cmd == "preview":
+        preview(cfg, man)
+    needs_counter = any(m["name"] == "resnet18_count" for m in cfg["models"])
+    if a.cmd == "train-counter" or (a.cmd == "all" and needs_counter):
+        from .models.train import train_counter
+
+        train_counter(cfg, a.force and a.cmd == "train-counter")
+    if a.cmd in ("extract", "all"):
+        from .models.extract import extract_all
+
+        extract_all(cfg, man, a.force)
+    if a.cmd in ("vlm", "all"):
+        from .models.vlm import run_vlm
+
+        run_vlm(cfg, man)
+    if a.cmd in ("analyze", "all"):
+        from .analysis.run import analyze
+
+        analyze(cfg, man)
+
+
+if __name__ == "__main__":
+    main()
