@@ -1,11 +1,297 @@
 # numsense: does a pretrained ResNet-50 group like people do?
 
-Code for the HML project. Core question: does a frozen, ImageNet-pretrained ResNet-50 decode number more
-precisely from grouped arrays than from matched random ones, and does that hold for real photos? The
-design and hypotheses (H1, H1b, H2, H3) are in [PROPOSAL.md](PROPOSAL.md). To run it on the cluster, see
-[PACE.md](PACE.md).
+Code, design, tests and results for the HML project, all in this file.
 
-## Setup
+**Contents**
+
+1. [Question](#1-question)
+2. [Hypotheses](#2-hypotheses)
+3. [Design](#3-design)
+4. [How the results are tested](#4-how-the-results-are-tested)
+5. [Model comparison (exploratory)](#5-model-comparison-exploratory)
+6. [Results](#6-results)
+7. [Limits](#7-limits)
+8. [Setup and running locally](#8-setup-and-running-locally)
+9. [Running on PACE](#9-running-on-pace)
+10. [Outputs and code layout](#10-outputs-and-code-layout)
+11. [Unit tests](#11-unit-tests)
+12. [Extensions (earlier, broader proposal)](#12-extensions-earlier-broader-proposal)
+
+---
+
+## 1. Question
+
+People enumerate large sets faster and more precisely when the items form spatial groups
+("groupitizing", Starkey & McCandliss 2014). Deep networks reproduce other signatures of human number
+sense (Weber's law, ratio effects), but those are widely shared and do not show whether a network uses
+spatial structure. **Can an ImageNet-pretrained ResNet-50 reproduce the groupitizing advantage, and does
+it hold beyond dot arrays?**
+
+## 2. Hypotheses
+
+| | Alternative | Null | Test (`results/core/hypotheses.csv`) |
+|---|---|---|---|
+| **H1** grouping advantage | Weber fraction *w* lower for grouped than matched random arrays | no difference | log(w_random / w_groups) > 0, dots, pooled output |
+| **H1b** spatial regularity | *w*: grid <= grouped < random | no difference across arrangements | grouped and grid both < random, and grid not reliably worse than grouped |
+| **H2** layer-wise emergence | (a) group count is decodable deeper than total number; (b) the advantage grows from early to late layers | neither changes across layers | (a) mean decoding depth, group count minus total > 0; (b) slope of the advantage over layers > 0 |
+| **H3** natural images | grouped object layouts beat scattered ones, as with dots | no advantage for natural images | log(w_scattered / w_grouped) > 0 on PixMo-Count photos; clip art is supporting evidence |
+
+The five confirmatory tests (H1, H1b, H2a, H2b, H3) are one-sided and Holm-corrected together, on
+ResNet-50 only. Everything else (other layers, clip art, the untrained network, robustness checks, other
+models) is supporting, sensitivity or exploratory. Section 4 lists every test.
+
+## 3. Design
+
+**Generated images.** Counts 1-30, black dots and clip-art icons, 16 images per cell, in three
+arrangements: random scatter, groups of 2-6, and square-ish grid (aspect ratio up to 2).
+
+* *Matched across arrangements.* Image *i* at count *N* has the same item size, convex hull (within
+  5%), icon type and background in every arrangement. If one arrangement cannot be placed, the draw is
+  redrawn for all of them.
+* *Varied apart from number.* Item and field size are jittered per image. They are drawn on the
+  Size and Spacing axes of DeWind et al. (2015), which are independent of number by construction
+  (item radius scales with (30/N)^0.25, hull area with N/30). Every count gets the same spread. All cues
+  are measured and recorded.
+* *Not matched.* Distance to the nearest neighbour. Proximity is what defines a group, so it cannot be
+  equated. A grouping advantage may therefore be a local-spacing effect.
+
+**Real photos.** PixMo-Count, counts 4-9, split by labelled object positions. *Grouped*: every object
+belongs to a group of two or more, and the smallest gap between groups is at least 1.5 times the largest
+link within a group (single-linkage merge heights). *Scattered*: no such grouping exists. Photos in
+between are dropped. The two sets have equal numbers of photos per count, and equal numbers showing
+people. 366 photos per layout survive the download.
+
+**Model.** Frozen ImageNet ResNet-50 (torchvision `IMAGENET1K_V2` weights), no fine-tuning. Baseline:
+the same network with random weights (a new initialisation per seed). Readouts: conv1, residual stages
+1-4, pooled output. Feature maps are averaged to a 2x2 grid; with global pooling, stage 4 and the pooled
+output would be identical.
+
+**Decoding number.** For each stage and arrangement, at the counts all three arrangements share (4, 6,
+8, 9, 12, 15, 16, 18, 20, 24, 25, 28, 30):
+
+1. Ridge regression on log(number), five-fold cross-validated, ridge strength chosen by leave-one-out
+   inside the training folds. Images that share a draw share a fold. Every arrangement trains on the
+   same number of images. Standardised features are clipped at 5 SD: channels that are almost silent in
+   training can otherwise spike on one held-out image and swamp its prediction.
+2. Held-out images are compared in pairs of nearby counts (ratio up to 1.5): does the decoder rank them
+   correctly?
+3. *w* is fitted to those choices with a probit model,
+   P(choose b) = Φ(b·d + b_size·Δlog Size/√2 + b_spacing·Δlog Spacing/√2), d = (n_b − n_a)/√(n_a² + n_b²),
+   w = 1/b, bounded to [0.01, 5]. The Size and Spacing terms mean *w* reflects number rather than area,
+   contour or density. The fit without them (`weber_w_raw`) is also reported.
+
+**Group count.** Decoded from the same features on a set that crosses totals {12, 18, 24} with group
+sizes {2, 3, 6}. Scores are partial correlations: group count with the total held constant, and the
+reverse.
+
+**Replication.** Ten seeds. Each has new stimuli, new cross-validation splits and a new untrained
+network; tests are across seeds. The photo set is fixed, so H3 uses a permutation test (below).
+
+**Compared with people.** Grouped and random Weber fractions from Maldonado Moscoso et al. (2020,
+*Sci Rep* 10:14979, single task, Fig. 2 legend), 0.099 and 0.118, i.e. a log advantage of 0.176, are
+printed next to the model's. Compare direction and rough size only: tasks and displays differ.
+
+## 4. How the results are tested
+
+### The pipeline, per seed
+
+| step | command | what happens | output |
+|---|---|---|---|
+| 1. stimuli | `data` | render the matched arrays, record every cue | `data/stimuli/<run>/seed<k>/`, `manifest.csv` |
+| 2. features | `extract` | run each frozen network, keep 6 readout layers (2x2 pooled) | `seed<k>/features/<model>.npz` |
+| 3. decode | `analyze` | ridge decoder per layer x arrangement, pairwise choices, probit fit of *w*; group count vs total | `seed<k>/core_weber.csv`, `core_groupcount.csv` |
+| 4. test | `aggregate` | combine seeds, run the hypothesis tests, draw figures | `hypotheses.csv`, `models.csv`, `summary.md`, `figures/` |
+
+Photos go through steps 1-3 once (no seeds); step 3 also runs the permutation test.
+
+### The statistics
+
+* **Unit of analysis: the seed.** Each seed gives one value per measure (e.g. one grouping advantage).
+  Tests are one-sample t-tests of those 10 values against 0, one-sided in the predicted direction, with a
+  95% t confidence interval. `p_opposite` is the same test in the other direction; a confirmatory result
+  with `p_opposite` < 0.05 is labelled "opposite direction".
+* **Grouping advantage** = log(w_random / w_structured). 0 means no effect, > 0 means the structured
+  arrays are judged more precisely. Log ratios do not depend on overall difficulty, so dots and clip art
+  can be compared.
+* **Decoding depth** (H2a) = the mean layer index weighted by how well a quantity decodes there
+  (negative scores count as 0). Group count minus total > 0 means group count sits deeper.
+* **Rise over layers** (H2b) = the slope of a straight line through the advantage at each layer, per
+  seed.
+* **Photos (H3)**: one fixed set, so a permutation test. The grouped / scattered labels are shuffled 1000
+  times within count x (people or not), both decoders are refitted each time, and p = share of shuffles
+  with an advantage at least as large as the real one.
+* **Two tiers of correction.** Confirmatory: Holm over the 5 tests on ResNet-50. Exploratory (other
+  models): Holm across the pretrained models, separately for each test (section 5). Supporting and
+  sensitivity rows are not corrected.
+* **Seeds at the bound.** If *w* hits 5, the decoder is at chance and an advantage computed from it means
+  little; `seeds_at_bound` / `at_bound` flag this.
+
+### Every row of `hypotheses.csv`
+
+| hypothesis | role | test | what it tells you |
+|---|---|---|---|
+| H1 | confirmatory | dots, pooled output: log(w_random / w_groups) > 0 | the main effect |
+| H1b | confirmatory | grouped AND grid < random (the weaker of the two is shown) | both kinds of structure help |
+| H1b | ordering | log(w_groups / w_grid) | H1b fails if this is reliably < 0 (grid worse than groups) |
+| H2a | confirmatory | decoding depth, group count minus total (layers) > 0 | group count represented deeper |
+| H2a | sensitivity | the same without the first layer | conv1 cannot see groups at all, which alone shifts the centre |
+| H2a | supporting | the same on the untrained network | is the depth effect learned or architectural? |
+| H2a | supporting | pretrained minus untrained depth difference > 0 | learned part of the depth effect |
+| H2b | confirmatory | slope of the advantage over layers > 0 | the advantage emerges late |
+| H3 | confirmatory | photos: log(w_scattered / w_grouped) > 0, permutation test | carries over to real objects |
+| H3 | supporting | clip art: log(w_random / w_groups) > 0 | carries over to non-dot items |
+| baseline | supporting | untrained network: advantage > 0 | does the architecture alone produce it? |
+| baseline | supporting | pretrained minus untrained advantage > 0 | does training produce it? |
+| H1 | sensitivity | H1 without the Size and Spacing covariates | does the result depend on the cue control? |
+
+### Every column of `weber_summary.csv` (and the per-seed `core_weber.csv`)
+
+| column | meaning |
+|---|---|
+| `weber_w` / `w_mean` | Weber fraction with cue covariates (lower = more precise) |
+| `weber_w_raw` | without cue covariates |
+| `choice_acc` | share of held-out pairs ranked correctly (0.5 = chance) |
+| `decode_r` | correlation of decoded and true log number |
+| `b_size`, `b_spacing` | how much the choices follow Size and Spacing instead of number (0 = not at all) |
+| `at_bound` / `seeds_at_bound` | *w* hit 0.01 or 5 |
+
+## 5. Model comparison (exploratory)
+
+ResNet-50 says ImageNet training produces the advantage, late in the network. To ask which part of
+training does it, the same design runs on 11 networks (`configs/models.yaml`):
+
+| group | models | question |
+|---|---|---|
+| ResNet-50, training | ImageNet labels (primary), DINO (self-supervised, no labels), CLIP (image-caption pairs), Stylized-ImageNet (shape-biased) | labels, language, or shape bias? |
+| ResNet depth | ResNet-18, ResNet-101 | does depth help? |
+| Classic CNNs | AlexNet, VGG-19 | the networks of earlier number-sense work |
+| Transformers | ViT-B/16, DINOv2 ViT-B/14, CLIP ViT-B/16 | does global attention change when it appears? |
+
+* The confirmatory tests stay on ResNet-50 alone. Every other model is exploratory.
+* Each architecture has an untrained baseline (ResNet-18/50/101, AlexNet, VGG-19, ViT-B/16): 17
+  networks in all. DINO, CLIP and Stylized ResNet-50 share the untrained ResNet-50; DINOv2 and CLIP ViT
+  share the untrained ViT-B/16. CLIP's ResNet-50 has a slightly different stem and attention pooling, so
+  its baseline is approximate.
+* Six readouts per model, from the first stage to the final pooled vector; H1 is tested at the last
+  (AlexNet: conv1-5 and fc7; VGG-19: the 5 pooling stages and fc7; ViTs: patch embedding, blocks 3, 6,
+  9, 12 and the final pooled vector). Models differ in depth, so layer effects are compared on
+  relative depth (0 = first readout, 1 = last).
+* Transformer blocks are read as the CLS token plus the patch tokens averaged to a 2x2 grid, matching the
+  2x2 layout kept from the CNN feature maps.
+* Weights: torchvision (ResNets, AlexNet, VGG, ViT), the authors' releases (DINO ResNet-50, Stylized
+  ResNet-50), open_clip (CLIP ResNet-50) and Hugging Face (DINOv2, CLIP ViT).
+
+### Every column of `models.csv`
+
+One row per network. Each test has `_estimate`, `_lo`, `_hi` (95% CI), `_p` and, for pretrained models,
+`_p_holm` (Holm across the 11 pretrained models). Untrained rows are references and are not tested.
+
+| prefix | test (one-sided, > 0) |
+|---|---|
+| `dots_` | grouping advantage at the model's last layer, dots |
+| `clipart_` | the same, clip art |
+| `vs_untrained_` | advantage minus that of its untrained baseline |
+| `slope_` | rise of the advantage from the first to the last layer (per full network depth) |
+| `h2a_` | decoding depth, group count minus total, in fractions of the network |
+| `h2a_nofirst_` | the same without the first layer |
+| `photo_estimate`, `photo_p` | photo advantage and its permutation p |
+
+In `summary.md` the same table marks Holm p < 0.05 with `*`.
+
+## 6. Results
+
+Full numbers: `results/core/summary.md` and `results/models/summary.md` (10 seeds, 366 photos per
+layout, 1000 permutations). Figures here are copies in `docs/figures/`.
+
+### Confirmatory (ResNet-50)
+
+| | estimate (95% CI) | Holm p | verdict |
+|---|---|---|---|
+| H1: grouped more precise than random | 0.114 (0.060, 0.168) | 0.002 | supported |
+| H1b: grid ≈ grouped < random | grid − groups = 0.007, n.s. | 0.002 | supported |
+| H2a: group count decoded deeper than total | 0.29 layers | < 0.001 | formally supported, but architectural (below) |
+| H2b: advantage grows over layers | +0.032 per layer | 0.002 | supported |
+| H3: photos | −0.41 (permutation p = 0.91) | 0.91 | not supported; scattered photos are easier |
+
+* **H1.** *w* at the pooled output: random 0.122, grouped 0.109, grid 0.108. That is an advantage of
+  0.114 against 0.176 for people: about two-thirds of the human effect. Without the cue covariates it is
+  the same (0.115), so Size and Spacing do not drive it.
+* **H2b, and the role of training.** The advantage is negative at stages 1-3 (grouping hurts there) and
+  turns positive only at stage 4 and the pooled output. The untrained network stays negative (−0.26) at
+  every layer; pretrained minus untrained = +0.37 (p < 0.001).
+* **H2a.** Almost all of the 0.29-layer difference comes from conv1, where group count decodes poorly
+  (r ≈ 0.2) and the total better (r ≈ 0.65). Without conv1 it shrinks to 0.05 layers. The untrained
+  network shows the same effect (0.32), and pretrained minus untrained is −0.04 (p = 0.996). So group
+  count does sit deeper, but this comes from the architecture, not from training.
+* **H3.** Scattered photos are decoded more precisely than grouped ones (*w* 0.48 vs 0.76). Clip art also
+  shows no advantage (−0.08). A likely confound: in grouped photos objects overlap and occlude each other
+  more; overlap was not controlled.
+
+![Grouping advantage by layer](docs/figures/grouping_advantage_by_layer.png)
+![Weber fraction by layer and arrangement](docs/figures/weber_by_layer.png)
+![Group count vs total decoding](docs/figures/group_count_vs_total.png)
+
+### Model comparison (exploratory)
+
+Dots advantage at each model's last layer (people: 0.176; `*` = Holm p < 0.05 across the 11 pretrained
+models):
+
+| model | dots | vs untrained | rise over layers | clip art | photos (p) |
+|---|---|---|---|---|---|
+| **ResNet-50, ImageNet labels** | **0.112*** | 0.378* | 0.159* | −0.084 | −0.41 (0.91) |
+| ResNet-50 CLIP (captions) | 0.040 | 0.306* | −0.017 | −0.165 | −0.62 (0.96) |
+| VGG-19 | 0.040 | 0.404* | 0.089 | −0.137 | −0.14 (0.66) |
+| ResNet-18 | 0.019 | 0.281* | −0.014 | −0.233 | −0.50 (0.85) |
+| ResNet-101 | −0.014 | 0.353* | 0.008 | −0.150 | −0.29 (0.82) |
+| AlexNet | −0.115 | 0.330* | 0.040 | −0.185 | −0.22 (0.72) |
+| CLIP ViT-B/16 (captions) | −0.125 | 0.011 | 0.355* | −0.150 | −0.47 (0.93) |
+| ResNet-50 DINO (no labels) | −0.150 | 0.116* | −0.170 | −0.232 | −0.55 (0.99) |
+| ResNet-50 Stylized-ImageNet | −0.151 | 0.115* | −0.123 | −0.112 | −0.75 (0.96) |
+| ViT-B/16 (ImageNet labels) | −0.320 | −0.184 | −0.260 | −0.187 | −0.56 (0.91) |
+| DINOv2 ViT-B/14 (no labels) | −0.341 | −0.205 | −0.369 | −0.189 | −0.25 (0.70) |
+| *untrained CNNs* | −0.26 to −0.45 | | | | |
+| *untrained ViT-B/16* | −0.136 | | | | |
+
+1. **Only label-supervised ResNet-50 shows a reliable advantage.** CLIP ResNet-50 and VGG-19 are slightly
+   positive but not significant after correction; the rest are at or below 0.
+2. **Training helps every CNN, mostly by removing a penalty.** Every untrained CNN is hurt by grouping
+   (−0.26 to −0.45); training raises all 8 CNNs by 0.12-0.40, but only ResNet-50 ends clearly above 0.
+3. **The training objective matters.** On the same architecture: labels +0.11, captions +0.04, no labels
+   (DINO) −0.15, shape bias (Stylized-ImageNet) −0.15. A shape-biased network does not group more.
+4. **Transformers go the other way.** Pretrained ViT and DINOv2 are worse than the untrained ViT. CLIP ViT
+   starts very negative at the patch embedding and climbs steadily, but ends below 0.
+5. **CNNs share one depth profile.** Near 0 at the first layer, a dip mid-network, a recovery late; only
+   ResNet-50 recovers above 0.
+6. **The H2a depth effect is positive in all 17 networks** (0.004-0.07 of network depth), and the
+   untrained ones show values as large as the trained ones (0.03-0.07). It is architectural.
+7. **No network shows it for clip art or photos.**
+
+![Model comparison](docs/figures/model_comparison.png)
+![Advantage over relative depth by model group](docs/figures/advantage_by_depth_models.png)
+
+**In one paragraph.** A frozen, ImageNet-supervised ResNet-50 shows a groupitizing advantage for dot
+arrays, about two-thirds of the human effect, emerging only in late layers and absent before training.
+Across 11 networks, untrained CNNs are hurt by grouping; training removes most of that penalty, but only
+label-supervised ResNet-50 ends with a reliable benefit, and self-supervised, shape-biased and
+transformer models do not show it. No network shows it for clip art or natural photos. Group count is
+decoded deeper than total count in every network, trained or not, so that reflects architecture rather
+than learning.
+
+## 7. Limits
+
+* Better decoding of grouped arrays does not prove a human-like counting mechanism. A linear decoder
+  measures what is *decodable*, not what the network uses.
+* Not every cue can be controlled at once (see *Not matched* in section 3).
+* At a fixed total, group count and group size determine each other, so H2a cannot tell them apart.
+* Earlier stages have fewer features than later ones. The untrained network has the same sizes, so
+  compare against it before reading a depth effect as learned.
+* The seeds vary stimuli, not pretrained networks: the claims are about these particular networks.
+* Photo counts come from PixMo's training split and are not human-verified. Only spacing, not object
+  size, is available as a covariate there, and object overlap is not controlled.
+* The human value comes from a different task, display and count range (5-17).
+* Everything in section 5 is exploratory.
+
+## 8. Setup and running locally
 
 ```bash
 python -m venv .venv
@@ -16,8 +302,6 @@ If pip or downloads fail with `CERTIFICATE_VERIFY_FAILED` (corporate or campus p
 `--use-feature=truststore` to the pip command. The package itself loads `truststore` so that HF and
 torchvision downloads use the OS certificate store.
 
-## Run
-
 ```bash
 .venv/Scripts/python -m numsense all -c configs/smoke.yaml --seed 0     # quick check; repeat for seeds 1, 2
 .venv/Scripts/python -m numsense aggregate -c configs/smoke.yaml
@@ -27,8 +311,10 @@ torchvision downloads use the OS certificate store.
 .venv/Scripts/python -m numsense aggregate -c configs/default.yaml      # tests, figures, summary.md
 ```
 
+`all` = `data` -> `extract` -> `analyze`. Each step caches its output; `--force` rebuilds it.
+
 The model comparison runs one model at a time (`--model`, keys from `list-models`), so on PACE each model
-is its own job. See [PACE.md](PACE.md), step 7.
+is its own job:
 
 ```bash
 .venv/Scripts/python -m numsense list-models -c configs/models.yaml
@@ -36,55 +322,242 @@ is its own job. See [PACE.md](PACE.md), step 7.
 .venv/Scripts/python -m numsense analyze -c configs/models.yaml --seed 0 --model dino_resnet50
 ```
 
-`all` = `data` -> `extract` -> `analyze`. Each step caches its output; `--force` rebuilds it.
-
 | config | what | results |
 |---|---|---|
 | `default.yaml` | core experiment, ten seeds | `results/core/seed<k>/`, then `results/core/` |
 | `photos.yaml` | PixMo-Count, grouped vs scattered | `results/photos/` |
-| `models.yaml`, `models_photos.yaml` | model comparison: the core design on 11 networks (exploratory) | `results/models/`, `results/models_photos/` |
+| `models.yaml`, `models_photos.yaml` | model comparison: the core design on 11 networks | `results/models/`, `results/models_photos/` |
 | `smoke.yaml`, `smoke_photos.yaml` | small versions of `default` and `photos` | `results/smoke_*/` |
 | `smoke_models.yaml`, `smoke_models_photos.yaml` | small model comparison (one model of each kind) | `results/smoke_models*/` |
-| `extensions.yaml`, `smoke_extensions.yaml` | earlier, broader design (not core) | `results/main/`, `results/smoke/` |
+| `extensions.yaml`, `smoke_extensions.yaml` | earlier, broader design (section 12) | `results/main/`, `results/smoke/` |
 
-## Core outputs
+## 9. Running on PACE
+
+Works on ICE and Phoenix. `<gtid>` is your GT username. Connect to the GT VPN first.
+
+### 9.1 Get the code onto scratch
+
+The repo, environment, caches and results all live in one folder, so put it on scratch (home is small).
+Copy the zip from your machine with scp (Windows PowerShell, from the repo folder). Use the zip rather
+than the folder: it leaves out `.venv`, `data/` and `results/`, which are Windows- or machine-specific and
+are rebuilt on PACE.
+
+```powershell
+scp hml-project.zip <gtid>@login-ice.pace.gatech.edu:scratch/
+ssh <gtid>@login-ice.pace.gatech.edu
+```
+
+Then on PACE:
+
+```bash
+cd ~/scratch
+unzip -o hml-project.zip && cd hml-project
+```
+
+To send changes later, copy single files (`scp numsense/stimuli/build.py <gtid>@login-ice.pace.gatech.edu:scratch/hml-project/numsense/stimuli/`)
+or send a new zip and run `unzip -o` again. Your `.venv`, `.cache` and `results` on PACE are kept.
+Or with git, once the code is pushed: `git clone <your repo URL> hml-project` in `~/scratch`.
+
+Run every command below from `~/scratch/hml-project`.
+
+### 9.2 Set up once (login node)
+
+Creates `.venv` and downloads all model weights (about 3 GB) and about 1,300 PixMo photos, so the jobs
+themselves need no internet. Safe to rerun.
+
+```bash
+bash pace/setup.sh
+```
+
+If `module load anaconda3` fails, run `module spider anaconda3` and pass a version:
+`export PACE_PYTHON_MODULE=anaconda3/<version>`. Photo links are Flickr URLs; some are dead and are
+dropped. The table it prints shows how many are left per count.
+
+### 9.3 Phoenix only: account and queue
+
+```bash
+pace-quota                                  # lists your charge accounts
+export SBATCH_ACCOUNT=<account> SBATCH_QOS=embers
+```
+
+`embers` is the free queue and can be preempted; `inferno` is charged. On ICE skip this, unless `sbatch`
+says an account, partition or QOS is missing (then set `SBATCH_ACCOUNT`, `SBATCH_PARTITION`, `SBATCH_QOS`).
+
+### 9.4 Core experiment
+
+Try one seed first, then submit everything:
+
+```bash
+mkdir -p logs
+sbatch --array=0 pace/core.sbatch
+squeue -u $USER
+tail -f logs/core_0_<jobid>.out             # ends with "[core] tables in results/core/seed0"
+bash pace/submit_all.sh
+```
+
+| job | what | asks for |
+|---|---|---|
+| `numsense-core` | seeds 0-9 as an array (H1, H1b, H2) | 1 GPU, 8 CPUs, 3 h each |
+| `numsense-photos` | photos and permutation test (H3) | 1 GPU, 8 CPUs, 6 h |
+| `numsense-aggregate` | tests and figures, after both succeed | 2 CPUs, 20 min |
+
+### 9.5 Model comparison
+
+```bash
+bash pace/submit_models.sh
+```
+
+| job | what | asks for |
+|---|---|---|
+| `numsense-models-prep` | stimuli for all seeds and the photo list (CPU), so parallel jobs never write the same files | 8 CPUs, 2 h |
+| `numsense-models` | one array task per network (17), all 10 seeds each | 1 GPU, 8 CPUs, 12 h each |
+| `numsense-models-photos` | one task per network, photos and permutation test | 1 GPU, 8 CPUs, 8 h each |
+| `numsense-aggregate` | tests, `models.csv`, figures, after all succeed | 2 CPUs, 20 min |
+
+`logs/models_<task>_<jobid>.out` starts with the model it runs. The cached features take about 25 GB on
+scratch; check your space with `pace-quota` first, and delete `results/models/seed*/features` once the
+summary looks right.
+
+### 9.6 Get the results back
+
+Pack everything except the cached features on PACE, then copy one file:
+
+```bash
+tar czf results_light.tgz --exclude='features' results/core results/photos results/models results/models_photos
+```
+
+On your machine (PowerShell, repo folder):
+
+```powershell
+scp <gtid>@login-ice.pace.gatech.edu:scratch/hml-project/results_light.tgz .
+tar xzf results_light.tgz
+```
+
+Start with `results/core/summary.md` and `results/models/summary.md`.
+
+### 9.7 If something fails
+
+| problem | fix |
+|---|---|
+| A seed failed or was preempted | `sbatch --array=<seed> pace/core.sbatch`: finished steps are cached |
+| A model failed | `sbatch --array=<task> --export=ALL,CONFIG=configs/models.yaml pace/models.sbatch`, then `sbatch --export=ALL,CONFIG=configs/models.yaml pace/aggregate.sbatch` |
+| `aggregate` is stuck on `DependencyNeverSatisfied` | `scancel` it, rerun the failed job, then `sbatch pace/aggregate.sbatch` (with `--export=ALL,CONFIG=...` for the model run) |
+| Long GPU queue | `sbatch --gres=none pace/core.sbatch`: it also runs on CPU, only slower |
+| `weber_w` at its limit in many seeds | raise `per_cell` in `configs/default.yaml`, and say so in the report |
+
+## 10. Outputs and code layout
 
 | file | content |
 |---|---|
-| `results/core/summary.md` | start here: verdicts, tables, figures |
-| `results/core/hypotheses.csv` | estimate, 95% CI, p, Holm-corrected p, verdict |
-| `results/core/weber_summary.csv` | mean *w* per model, item, layer, arrangement |
-| `results/core/advantage.csv` | log(w_random / w_structured) per seed |
-| `seed<k>/core_weber.csv` | `weber_w` (cue covariates in), `weber_w_raw` (out), `b_size`, `b_spacing` (cue reliance), `at_bound` |
-| `seed<k>/core_groupcount.csv` | `r_group_count`, `r_total` (partial correlations) |
-| `results/photos/core_photo_test.csv` | H3 permutation test |
-| `results/models/models.csv` | model comparison: one row per model, every test with CI, p and Holm p across models |
+| `results/<run>/summary.md` | start here: verdicts, tables, figures |
+| `results/<run>/hypotheses.csv` | estimate, 95% CI, p, Holm p, verdict (section 4) |
+| `results/<run>/weber_summary.csv` | mean *w* per model, item, layer, arrangement |
+| `results/<run>/advantage.csv` | log(w_random / w_structured) per seed, model, layer |
+| `results/models/models.csv` | one row per network, every test (section 5) |
+| `seed<k>/core_weber*.csv` | per seed and layer: `weber_w`, `weber_w_raw`, `choice_acc`, `decode_r`, `b_size`, `b_spacing`, `at_bound` |
+| `seed<k>/core_groupcount*.csv` | `r_group_count`, `r_total` (partial correlations) |
+| `results/photos/core_photo_test*.csv` | photo permutation test: `advantage`, `p_greater`, null 2.5-97.5% |
 
-`at_bound` means *w* hit the search limit (0.01 or 5). Near 5 the decoder is at chance, so read
-`choice_acc` instead.
-
-## Layout
+Files named `<table>__<model>.csv` come from per-model runs (`--model`); `aggregate` combines them.
 
 ```
 numsense/
   stimuli/    matched (core layouts), arrange, sets, cues, build (+ symbols, scenes: optional)
   datasets/   pixmo + layout (core photos); countbench, coco, fsc147, minneapple, digits, folder (extensions)
-  models/     registry, extract (+ train, vlm: extensions)
-  analysis/   groupitizing, aggregate (core); run, report, core, grouping, crossformat, confounds, probes (extensions)
-configs/      see the table above
-pace/         Slurm scripts
-tests/
+  models/     registry (all networks), extract (+ train, vlm: extensions)
+  analysis/   groupitizing (decoders, Weber fit, permutation test), aggregate (tests, figures, summary);
+              run, report, core, grouping, crossformat, confounds, probes (extensions)
+configs/      section 8
+pace/         Slurm scripts (section 9)
+tests/        section 11
+docs/figures/ copies of the result figures shown in section 6
 ```
+
+## 11. Unit tests
 
 ```bash
-.venv/Scripts/python -m pytest -q
+.venv/Scripts/python -m pytest -q          # 51 tests, under a minute
 ```
 
-# Extensions
+These check the code, not the hypotheses: each feeds in a case with a known answer.
+
+| what | tests |
+|---|---|
+| **Stimuli** | every item is a separate blob at every count x arrangement; matched layouts keep item size and convex hull within 5% across random / groups / grid; jittered Size and Spacing are uncorrelated with number (\|r\| < 0.05) but do vary; grouped arrays have much smaller nearest-neighbour spacing than random ones; total dot area is controlled |
+| **Decoder and Weber fit** | on synthetic features with known noise, *w* recovers the noise SD (0.1 and 0.2); when a size cue is mixed in, it is attributed to `b_size` and `weber_w_raw` is clearly worse than `weber_w`; with pure-noise features, choices are at chance and *w* is large; the ridge decoder matches scikit-learn's `RidgeCV` |
+| **Group count** | when features carry only the total, the total decodes (r > 0.8) and group count does not (\|r\| < 0.3) |
+| **Photo split** | `gap_score` finds two clear clusters, and rates a line of points or a lone outlier as not grouped |
+| **Statistics** | Holm correction matches a worked example; the model comparison table recovers known advantages, compares each model with its own untrained baseline, and leaves untrained rows out of the correction |
+| **Models** | transformer token pooling keeps the CLS token and averages patches to the right 2x2 cells; the primary layer falls back to a model's last layer |
+| **Extensions** | number-line effects detect a log code; cross-format RSA tells shared from unrelated codes; unit tuning separates total from group size; probe metrics; scene variants share a layout |
+
+End-to-end checks are the smoke configs (section 8): they run every step on a few hundred images, and
+`smoke_models.yaml` covers one network of each loading route (torchvision, author weights, open_clip,
+Hugging Face) with downloads switched off after `prefetch`.
+
+---
+
+## 12. Extensions (earlier, broader proposal)
 
 Not part of the core experiment. Run with
 `.venv/Scripts/python -m numsense all -c configs/extensions.yaml --keep-awake`. Commands used only here:
-`train-counter` (fine-tunes the count-trained ResNet-18) and `vlm` (generative VLM prompts).
+`train-counter` (fine-tunes the count-trained ResNet-18) and `vlm` (generative VLM prompts). Its
+hypotheses are named E1-E6 to keep them apart from H1-H3. The most direct next steps from the core
+experiment:
+
+1. **Training on number**: the count-trained ResNet-18 (`train-counter`), or a network trained from
+   scratch, against the frozen baseline.
+2. **Prompting a generative VLM** to count by groups (`vlm`).
+3. **More natural images**: CountBenchQA, COCO, FSC-147 loaders are in `numsense/datasets/`.
+
+*Combined proposal: "Do machines use grouping or multiplication when items are arranged in
+groups or grids, as people do?" + "Do CNNs, vision transformers and multimodal models represent
+numbers the same way?"*
+
+### Research question
+
+When the **same stimuli** go through the **same pipeline**, do CNNs, vision transformers and
+multimodal (language-supervised) models
+
+1. represent number on a human-like, compressed number line (with the same glitches, such as the
+   displaced "2"), and
+2. exploit **structure**, so that the same count is represented more precisely when items are
+   arranged in groups or a grid than when they are scattered at random, as human counting is?
+
+Does a model's internal number structure predict its behavioural counting accuracy?
+
+### Why combine them
+
+The architecture proposal asks *whether* number representations differ across model families;
+the grouping proposal gives a sharp, human-grounded manipulation that should *separate* them.
+Families differ in exactly the inductive biases that matter for structure:
+
+* CNNs pool local features hierarchically, so they may register clusters (Karami et al. found a
+  dot-trained CNN attending to clusters).
+* ViTs relate all patches globally from layer 1, so they may pick up regular grids.
+* Language-supervised models (CLIP; generative VLMs) have seen "3 rows of 4" in captions and
+  can be *prompted* to count by groups.
+
+### Gap
+
+* Upadhyay & Varma (2023) found distance/size/ratio effects and a compressed number line with a
+  displaced "2" in ImageNet CNNs, but only tested CNNs, counts 1–9 and random arrangements.
+* Testolin et al. (2025): multimodal models fail at counting behaviourally; their internal
+  representations have not been compared with CNNs/ViTs on one pipeline.
+* Human grouping/subitizing-of-groups is well documented, but counting models (CountGD, VLMs,
+  nDNN) either detect items one by one or regress one number; nobody has tested whether any of
+  them **benefit** from structure, or whether their units encode **group size** vs. **total**.
+
+### Hypotheses
+
+| | Hypothesis | Test (output) |
+|---|---|---|
+| E1 | Distance and ratio effects and a log-compressed number line appear in all families on random arrays; the displaced "2" is not CNN-specific. | `effects.csv` (range `1-9` and `all`) |
+| E2 | Structure does **not** sharpen machine number representations: Weber fraction *w* for grouped/grid arrays ≈ *w* for random arrays (humans: lower *w* for grouped). | `grouping_weber.csv` |
+| E3 | Structure **biases** machine estimates: a readout trained on random arrays under- or over-estimates grouped and grid arrays at the same count, following hull and density changes rather than number. | `grouping_transfer.csv`, `confounds.csv` |
+| E4 | Top-layer units encode the **total** more than the **group size** in ImageNet models; a model trained to count shifts this further; CLIP may also encode group size / number of groups. | `grouping_units.csv` |
+| E5 | Prompting a VLM to "count by groups" improves accuracy on grouped/grid arrays but not on random ones. | `vlm.csv` |
+| E6 | Internal number structure (ratio effect, *w*) and behavioural counting accuracy dissociate across models and layers. | `behavior_link.csv`, `zeroshot.csv`, `vlm.csv` |
 
 ### Stimuli
 
@@ -100,8 +573,7 @@ Each image belongs to a **unit** = `format/condition`, e.g. `set/dots_area_grid`
 `item` is `dots_area` (black dots, equal total area across counts) or `clipart` (coloured
 icons). **Item size depends only on the count, never on the arrangement**, so total area is matched
 across arrangements. Hull area, density and nearest-neighbour spacing (`nn_dist`) differ by
-arrangement; they are recorded per image and used in the confound analysis. Tests check that every
-dot is separable (no merged items) at every count × arrangement.
+arrangement; they are recorded per image and used in the confound analysis.
 
 **Real photos** (toggle under `datasets:`): CountBenchQA and PixMo-Count are automatic. COCO is
 automatic but large. FSC-147 (counts 7–30), MinneApple and your own photos need a manual download.
@@ -118,14 +590,35 @@ scenes from an earlier design are still available but off.
 | `vit_b_16` / `dinov2_small` | ViT / self-supervised ViT | |
 | `clip_vit_b32` (`_b16`, `_l14`) | multimodal | vision + text encoder; zero-shot counting |
 | `vlm.models` | generative VLM | any HF image-text-to-text model (default Qwen2-VL-2B); behaviour only |
+| baselines | | untrained VGG19, ViT-B/16, CLIP (`untrained: true` on any registry model) |
 
-Add `untrained: true` to any registry model for a random-weights baseline.
+### Analyses
 
-### Analyses → output tables
+1. **Number line per architecture** (Upadhyay & Varma; Shah et al.): mean representation per
+   count → cosine similarity → distance / size / ratio effects; 1-D MDS line, log compression,
+   numbers out of place. Computed for counts 1–9 and for the full 1–30 range, per arrangement.
+2. **Structure → precision** (Halberda & Odic): for each arrangement, cross-validated pairwise
+   discrimination of nearby counts (ratio ≤ 1.5) from the layer's representation; fit
+   P(correct) = Φ(|n₁−n₂| / (w·√(n₁²+n₂²))) → a model Weber fraction *w* per arrangement.
+3. **Structure → bias:** a linear readout of log *n* trained on random arrays and applied to
+   grouped/grid arrays at the same counts: mean log(estimate/true), and exact accuracy.
+4. **Units: total or group size?** (Zorzi & Testolin; Mistry et al.): on the factorial set,
+   two-way ANOVA per unit (total × group size) → share of units selective for each; population
+   decoding of total, group size and number of groups; cross-group-size transfer of the total
+   decoder.
+5. **Cue confounds:** partial RSA of number vs total area, hull area, density, item size, and
+   nearest-neighbour distance (spacing).
+6. **Behaviour:** linear-probe counting (exact, MAE, ±2 tolerance; Zhao et al.), CLIP zero-shot
+   by arrangement, generative-VLM accuracy for plain vs "count by groups" prompts; correlation
+   of internal effects with behaviour (E6).
+7. **Generalisation:** cross-unit RSA between random, grouped, grid and natural-photo number
+   structure.
+
+### Output tables
 
 | file | question | key columns |
 |---|---|---|
-| `grouping_weber.csv` | does structure sharpen representations? | `weber_w` per arrangement from pairwise discrimination of nearby counts (lower = sharper), matched counts only; `w_at_bound` = fit hit the search limit (near-perfect or chance), so read `mean_pair_acc` instead |
+| `grouping_weber.csv` | does structure sharpen representations? | `weber_w` per arrangement (lower = sharper), matched counts only; `w_at_bound` = fit hit the search limit, so read `mean_pair_acc` instead |
 | `grouping_transfer.csv` | does structure bias estimates? | `log_bias`, `exact_acc` of a readout trained on random arrays |
 | `grouping_units.csv` | do units code total or group size? | `frac_total`, `frac_group_size`, `frac_interaction` (per-unit ANOVA), `decode_*_acc`, `rho_n_groups`, `total_transfer_across_group_size` |
 | `vlm.csv` | does "count by groups" prompting help? | accuracy by model × arrangement × prompt |
@@ -140,3 +633,12 @@ Add `untrained: true` to any registry model for a random-weights baseline.
 activations vary mostly along one axis that happens to correlate with *n* makes raw
 `decode_rho` and `cross_dist_rho` look large even for unrelated codes. The permutation p-values
 (`*_p`) control for this. `mnl_align` is descriptive only.
+
+### Risks and scoping
+
+* Grouped/grid arrays also change hull and density; analysis 5 and the matched-count design
+  address this, but a "structure" effect could still be a spacing effect. Report both.
+* The human comparison is from the literature unless a behavioural study is run. The same
+  stimulus files can be used for a short online human task (same counts, 700 ms exposure).
+* CPU-only runs are slow (hours). The VLM prompting step is optional, runs on a subset, and is
+  much faster on a GPU.

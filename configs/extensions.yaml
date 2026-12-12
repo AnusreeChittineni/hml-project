@@ -1,5 +1,5 @@
 # EXTENSIONS, not the core experiment (that is default.yaml): more architectures, a count-trained CNN,
-# CLIP, a generative VLM and the number-line analyses. See "Extensions" in PROPOSAL.md.
+# CLIP, a generative VLM and the number-line analyses. See section 12 (Extensions) of README.md.
 run_name: main
 seed: 0
 image_size: 224
