@@ -1,0 +1,47 @@
+# Small end-to-end check of the extension steps (CPU). Small downloads only.
+run_name: smoke
+seed: 0
+image_size: 224
+numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+stimuli:
+  per_cell: 5
+  items: [dots_area, clipart]
+  arrangements: [random, groups, grid]
+  group_sizes: [2, 3, 4]
+  factorial: {items: [dots_area], totals: [6, 12], group_sizes: [2, 3], per_cell: 8}
+  sets: []
+  symbols: []
+  scenes: {types: []}
+
+datasets:
+  countbench: {enabled: true, max_items: 80}
+
+train_counter: {name: resnet18_count, max_count: 12, n_train: 300, n_val: 100, epochs: 1, batch_size: 32}
+
+models:
+  - {name: resnet18}
+  - {name: resnet18_count}
+  - {name: clip_vit_b32, untrained: true}
+
+vlm:
+  enabled: true
+  models: [HuggingFaceTB/SmolVLM-256M-Instruct]
+  prompts: [plain, groups]
+  counts: [6, 8, 12]
+  per_cell: 1
+  max_new_tokens: 64
+
+extract: {batch_size: 32, device: auto}
+
+analysis:
+  suite: extensions
+  min_per_number: 3
+  min_numbers: 4
+  max_images_rsa: 200
+  probe_folds: 3
+  probe_pca: 0
+  cross_pairs: all
+  weber_max_pairs: 15
+  weber_folds: 3
+  probe_train_unit: set/clipart_random

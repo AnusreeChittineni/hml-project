@@ -1,0 +1,73 @@
+# MODEL COMPARISON (exploratory): the core experiment (configs/default.yaml) on 11 networks.
+# Same stimuli, decoders and tests. ResNet-50 (ImageNet labels) stays the primary model: the confirmatory
+# H1-H3 tests use it alone; the others go in an exploratory table, Holm-corrected across models.
+# Photos: configs/models_photos.yaml. On PACE: bash pace/submit_models.sh (one array task per model).
+run_name: models
+n_seeds: 10          # independent replicates: new stimuli, new CV splits, new untrained network
+seed: 0              # overridden by --seed
+image_size: 224
+numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+
+stimuli:
+  per_cell: 16                              # images per item x arrangement x count (x group size)
+  items: [dots, clipart]
+  arrangements: [random, groups, grid]
+  sets: []
+  symbols: []
+  scenes: {types: []}
+  group_sizes: [2, 3, 4, 5, 6]
+  factorial: {totals: [12, 18, 24], group_sizes: [2, 3, 6]}   # H2: total and group count decoded apart
+  # Item and field size are jittered per image, independently of number, and the same draws are reused
+  # in every arrangement (matched dot area and convex hull). Ranges are the values at 30 items, in px.
+  jitter:
+    radius_ref: [3.6, 4.9]
+    hull_ref: [12000, 16000]
+    grid_max_aspect: 2.0                    # "square-ish" grids: 4 6 8 9 12 15 16 18 20 24 25 28 30
+
+datasets: {}
+
+models:
+  # label: name in tables and figures; group: figure panel; baseline: the untrained network it is compared
+  # with (default: the same architecture untrained). pool: 2 keeps a 2x2 layout of each feature map / patch grid.
+  # Readouts run from the first stage to the final pooled vector; the last one is where H1 is tested
+  # (avgpool for ResNets, see analysis.primary_layer). Depth is compared as a fraction of the network.
+
+  # -- ResNet-50, different training (same architecture: what in training produces the advantage?)
+  - {name: resnet50, label: "ResNet-50 (ImageNet labels)", group: "ResNet-50, training", layers: &res [conv1, layer1, layer2, layer3, layer4, avgpool], pool: 2}
+  - {name: resnet50, untrained: true, label: "ResNet-50 untrained", layers: *res, pool: 2}
+  - {name: dino_resnet50, label: "ResNet-50 DINO (no labels)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  - {name: clip_resnet50, label: "ResNet-50 CLIP (captions)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  - {name: sin_resnet50, label: "ResNet-50 Stylized-ImageNet (shape)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  # -- depth
+  - {name: resnet18, label: "ResNet-18", group: "ResNet depth", layers: *res, pool: 2}
+  - {name: resnet18, untrained: true, label: "ResNet-18 untrained", layers: *res, pool: 2}
+  - {name: resnet101, label: "ResNet-101", group: "ResNet depth", layers: *res, pool: 2}
+  - {name: resnet101, untrained: true, label: "ResNet-101 untrained", layers: *res, pool: 2}
+  # -- classic CNNs (conv1..conv5, then fc7)
+  - {name: alexnet, label: "AlexNet", group: "Classic CNNs", layers: &alex [features.1, features.4, features.7, features.9, features.11, classifier.5], pool: 2}
+  - {name: alexnet, untrained: true, label: "AlexNet untrained", layers: *alex, pool: 2}
+  - {name: vgg19, label: "VGG-19", group: "Classic CNNs", layers: &vgg [features.4, features.9, features.18, features.27, features.36, classifier.4], pool: 2}
+  - {name: vgg19, untrained: true, label: "VGG-19 untrained", layers: *vgg, pool: 2}
+  # -- transformers (patch embedding, blocks 3/6/9/12, final pooled vector; CLS + 2x2 patch grid per block)
+  - {name: vit_b_16, label: "ViT-B/16 (ImageNet labels)", group: "Transformers", layers: &vit [conv_proj, encoder.layers.encoder_layer_2, encoder.layers.encoder_layer_5, encoder.layers.encoder_layer_8, encoder.layers.encoder_layer_11, encoder.ln], pool: 2}
+  - {name: vit_b_16, untrained: true, label: "ViT-B/16 untrained", layers: *vit, pool: 2}
+  - {name: dinov2_base, label: "DINOv2 ViT-B/14 (no labels)", group: "Transformers", baseline: vit_b_16__untrained, layers: [block0, block3, block6, block9, block12, pooled], pool: 2}
+  - {name: clip_vit_b16, label: "CLIP ViT-B/16 (captions)", group: "Transformers", baseline: vit_b_16__untrained, layers: [block0, block3, block6, block9, block12, embed], pool: 2}
+  # CLIP ResNet-50 has a slightly different stem and attention pooling, and the transformers differ in detail
+  # from ViT-B/16; their "untrained" comparison is the nearest torchvision architecture.
+
+extract: {batch_size: 64, device: auto, dtype: float32, num_workers: 4}
+
+analysis:
+  suite: core                               # core | extensions | all
+  primary_model: resnet50                   # the confirmatory tests use this model only
+  primary_layer: avgpool                    # H1, H1b and H3 are tested here (models without it: last layer)
+  folds: 5
+  repeats: 10                               # CV repeats (each also redraws which group size stands for a yoke)
+  max_ratio: 1.5                            # "nearby" counts
+  photos_run: models_photos                        # run_name of the H3 run, read by `aggregate`
+  human_reference:                          # for comparison only; adults, counts 5-17, spatial arrays
+    source: "Maldonado Moscoso et al. 2020, Sci Rep 10:14979 (single task, Fig. 2 legend)"
+    w_random: 0.118
+    w_groups: 0.099

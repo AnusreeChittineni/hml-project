@@ -1,0 +1,3 @@
+# job scripts must keep LF endings or bash on the cluster rejects them
+*.sh text eol=lf
+*.sbatch text eol=lf

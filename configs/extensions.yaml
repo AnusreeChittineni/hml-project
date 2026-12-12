@@ -1,0 +1,86 @@
+# EXTENSIONS, not the core experiment (that is default.yaml): more architectures, a count-trained CNN,
+# CLIP, a generative VLM and the number-line analyses. See "Extensions" in PROPOSAL.md.
+run_name: main
+seed: 0
+image_size: 224
+numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+
+stimuli:
+  per_cell: 16                       # images per (item, arrangement, count[, group size])
+  items: [dots_area, clipart]        # item types that support every arrangement
+  arrangements: [random, groups, grid]
+  group_sizes: [2, 3, 4, 5, 6]
+  factorial:                         # totals x group sizes, fully crossed (unit-level analysis)
+    items: [dots_area, clipart]
+    totals: [12, 18, 24]
+    group_sizes: [2, 3, 6]
+    per_cell: 16
+  sets: []                           # optional random-only ladder: dots_perim, shapes_mixed, shapes_random
+  symbols: []                        # optional: digit, word
+  scenes: {types: []}                # optional classroom scenes (not part of this design)
+
+datasets:
+  countbench:  {enabled: true}                                    # natural photos, counts 2-10
+  # PixMo: split test/validation = human-verified counts but NO point labels (no hull/density cues);
+  #        split train = point labels (cues for the confound analysis) but counts not human-verified.
+  pixmo_count: {enabled: true, split: test, per_number: 30}       # Flickr URLs; dead links dropped
+  coco:        {enabled: false, download: true, per_number: 30}   # ~250 MB annotations
+  fsc147:      {enabled: false, root: data/manual/FSC147, count_range: [7, 30], per_number: 20}
+  minneapple:  {enabled: false, root: data/manual/minneapple_counting}
+  mnist:       {enabled: false, per_number: 60}
+  svhn:        {enabled: false, per_number: 60}
+  folder:      {enabled: false, manifest: data/manual/own/manifest.csv}
+
+# nDNN-like count-trained CNN (trained on random arrangements only, never on groups/grids)
+train_counter:
+  name: resnet18_count
+  max_count: 30
+  n_train: 4000
+  n_val: 600
+  epochs: 4
+  batch_size: 32
+  lr: 0.0003
+
+models:
+  - {name: alexnet}
+  - {name: vgg19}                       # Upadhyay & Varma replication
+  - {name: resnet18}                    # ImageNet baseline for the count-trained model
+  - {name: resnet18_count}              # count-trained (see train_counter)
+  - {name: resnet50}
+  - {name: vit_b_16}
+  - {name: dinov2_small}
+  - {name: clip_vit_b32}
+  - {name: vgg19, untrained: true}
+  - {name: vit_b_16, untrained: true}
+  - {name: clip_vit_b32, untrained: true}
+
+# generative VLM, behaviour only: plain "how many?" vs "count by groups"
+vlm:
+  enabled: true
+  models: [Qwen/Qwen2-VL-2B-Instruct]
+  prompts: [plain, groups]
+  counts: [6, 8, 9, 10, 12, 15, 16, 18, 20, 24]   # subset of the matched counts (CPU budget)
+  per_cell: 2                                     # images per item x arrangement x count
+  max_new_tokens: 96
+  dtype: bfloat16                                 # float32 needs ~9 GB RAM for a 2B model
+
+extract:
+  batch_size: 32
+  device: auto
+  dtype: float16
+  num_workers: 0
+
+analysis:
+  suite: extensions
+  min_per_number: 4
+  min_numbers: 4
+  max_images_rsa: 400
+  probe_folds: 5
+  probe_pca: 0
+  cross_pairs: all
+  weber_max_ratio: 1.5
+  weber_max_pairs: 40
+  weber_folds: 3
+  probe_train_unit: set/clipart_random
+  digit_probe_train_unit: digit/rendered

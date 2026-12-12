@@ -34,6 +34,7 @@ DEFAULTS = {
     "models": [],
     "extract": {"batch_size": 32, "device": "auto", "dtype": "float16"},
     "analysis": {
+        "suite": "extensions",  # core | extensions | all
         "min_per_number": 4,
         "min_numbers": 4,
         "max_images_rsa": 400,
@@ -55,11 +56,19 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
-def load_config(path: str | Path) -> dict:
+def load_config(path: str | Path, seed: int | None = None) -> dict:
+    """With `n_seeds` in the config, each seed is a full replicate in results/<run_name>/seed<k>."""
     with open(path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
     cfg = _merge(DEFAULTS, cfg)
     cfg["_path"] = str(path)
+    cfg["base_run_name"] = cfg["run_name"]
+    if seed is not None:
+        cfg["seed"] = int(seed)
+    if cfg.get("n_seeds"):
+        cfg["run_name"] = f"{cfg['run_name']}/seed{cfg['seed']}"
+    elif seed is not None:
+        raise SystemExit(f"--seed needs `n_seeds` in {path}")
     return cfg
 
 

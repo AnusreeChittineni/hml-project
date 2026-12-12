@@ -1,0 +1,20 @@
+# H3: does the grouping advantage carry over to real photos? PixMo-Count, grouped vs scattered layouts.
+# One fixed photo set, so inference is a permutation test within this run, not across seeds.
+run_name: photos
+seed: 0
+image_size: 224
+numbers: [4, 5, 6, 7, 8, 9]
+stimuli: {items: [], sets: [], symbols: [], scenes: {types: []}}
+
+datasets:
+  # split train is the only one with object positions; its counts are not human-verified
+  pixmo_count: {enabled: true, split: train, layouts: true, counts: [4, 5, 6, 7, 8, 9],
+                per_layout: 120, grouped_min: 1.5}
+
+models:
+  - {name: resnet50, layers: &stages [conv1, layer1, layer2, layer3, layer4, avgpool], pool: 2}
+  - {name: resnet50, untrained: true, layers: *stages, pool: 2}
+
+extract: {batch_size: 64, device: auto, dtype: float32, num_workers: 4}
+
+analysis: {suite: core, primary_layer: avgpool, folds: 5, repeats: 10, max_ratio: 1.5, permutations: 1000}

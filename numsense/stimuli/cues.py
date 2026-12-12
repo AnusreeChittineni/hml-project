@@ -44,6 +44,15 @@ def mask_cues(mask: np.ndarray, centers: list[tuple[float, float]], colors: list
     return out
 
 
+def size_spacing(cues: dict, n: int) -> dict:
+    """DeWind et al. (2015) axes from measured cues. Both are independent of number by construction:
+    Size = total area x item area, Spacing = hull area x (hull area / n). Item size, total area and
+    contour length are functions of (Size, n); density and hull of (Spacing, n)."""
+    ta, fa = cues.get("total_area", 0) or 0, cues.get("hull_area", 0) or 0
+    return {"log_size": math.log(ta * ta / n) if ta > 0 else np.nan,
+            "log_spacing": math.log(fa * fa / n) if fa > 0 else np.nan}
+
+
 def point_cues(points: np.ndarray, image_area: float = 1.0) -> dict:
     """Cues from point annotations (normalised coords) for natural datasets."""
     pts = np.asarray(points, dtype=float)

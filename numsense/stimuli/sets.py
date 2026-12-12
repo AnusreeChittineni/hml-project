@@ -3,6 +3,7 @@
 Item types
   dots_area      black dots, equal total area across counts (any arrangement)
   clipart        coloured procedural icons (apples, blocks, ...), size depends only on N (any arrangement)
+  dots           black dots whose size and layout come from matched.py (core experiment)
   dots_perim     equal total perimeter                 (random only; Upadhyay & Varma ladder)
   shapes_mixed   mixed shapes, fixed size              (random only)
   shapes_random  random shapes and sizes               (random only)
@@ -44,24 +45,31 @@ def _nn_dist(placed) -> float:
 
 
 def render_set(item: str, n: int, rng: random.Random, size: int = 224, category: str | None = None,
-               arrangement: str = "random", group_size: int | None = None):
-    """Return (PIL image, metadata dict) for n items. Raises ValueError if the layout is infeasible."""
+               arrangement: str = "random", group_size: int | None = None, layout=None, bg=None):
+    """Return (PIL image, metadata dict) for n items. Raises ValueError if the layout is infeasible.
+    `layout` = (placed, meta) from matched.place_matched overrides item size and placement."""
     s = size / 224.0
     field = ("circle", size / 2, size / 2, 100 * s)
-    bg = (255, 255, 255)
+    bg_fixed, bg = bg, (255, 255, 255)
     colors = ["black"] * n
     arr_meta = {"arrangement": "random"}
 
-    if item in STRUCTURED_ITEMS:
-        r = item_radius(item, n, size)
-        placed, arr_meta = arrange(n, r, arrangement, rng, field, group_size)
-        if item == "dots_area":
+    if item == "dots" and layout is None:
+        raise ValueError("item 'dots' needs stimuli.jitter (see matched.py); use dots_area otherwise")
+    if layout is not None and item not in ("dots", "clipart"):
+        raise ValueError(f"{item} does not support matched layouts")
+    if item == "dots" or item in STRUCTURED_ITEMS:
+        if layout is not None:
+            placed, arr_meta = layout
+        else:
+            placed, arr_meta = arrange(n, item_radius(item, n, size), arrangement, rng, field, group_size)
+        if item.startswith("dots"):
             kinds = ["circle"] * n
         else:
             category = category or rng.choice(ICONS)
             kinds = [category] * n
             colors = [rng.choice(ICON_COLORS[category]) for _ in range(n)]
-            bg = tuple(rng.randint(235, 255) for _ in range(3))
+            bg = bg_fixed or tuple(rng.randint(235, 255) for _ in range(3))
     else:
         if arrangement != "random":
             raise ValueError(f"{item} supports only random arrangement")

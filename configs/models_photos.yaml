@@ -1,0 +1,45 @@
+# Photos (H3) for the model comparison: the same photos as configs/photos.yaml, all models of configs/models.yaml.
+run_name: models_photos
+seed: 0
+image_size: 224
+numbers: [4, 5, 6, 7, 8, 9]
+stimuli: {items: [], sets: [], symbols: [], scenes: {types: []}}
+
+datasets:
+  # split train is the only one with object positions; its counts are not human-verified
+  pixmo_count: {enabled: true, split: train, layouts: true, counts: [4, 5, 6, 7, 8, 9],
+                per_layout: 120, grouped_min: 1.5}
+
+models:
+  # label: name in tables and figures; group: figure panel; baseline: the untrained network it is compared
+  # with (default: the same architecture untrained). pool: 2 keeps a 2x2 layout of each feature map / patch grid.
+  # Readouts run from the first stage to the final pooled vector; the last one is where H1 is tested
+  # (avgpool for ResNets, see analysis.primary_layer). Depth is compared as a fraction of the network.
+
+  # -- ResNet-50, different training (same architecture: what in training produces the advantage?)
+  - {name: resnet50, label: "ResNet-50 (ImageNet labels)", group: "ResNet-50, training", layers: &res [conv1, layer1, layer2, layer3, layer4, avgpool], pool: 2}
+  - {name: resnet50, untrained: true, label: "ResNet-50 untrained", layers: *res, pool: 2}
+  - {name: dino_resnet50, label: "ResNet-50 DINO (no labels)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  - {name: clip_resnet50, label: "ResNet-50 CLIP (captions)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  - {name: sin_resnet50, label: "ResNet-50 Stylized-ImageNet (shape)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  # -- depth
+  - {name: resnet18, label: "ResNet-18", group: "ResNet depth", layers: *res, pool: 2}
+  - {name: resnet18, untrained: true, label: "ResNet-18 untrained", layers: *res, pool: 2}
+  - {name: resnet101, label: "ResNet-101", group: "ResNet depth", layers: *res, pool: 2}
+  - {name: resnet101, untrained: true, label: "ResNet-101 untrained", layers: *res, pool: 2}
+  # -- classic CNNs (conv1..conv5, then fc7)
+  - {name: alexnet, label: "AlexNet", group: "Classic CNNs", layers: &alex [features.1, features.4, features.7, features.9, features.11, classifier.5], pool: 2}
+  - {name: alexnet, untrained: true, label: "AlexNet untrained", layers: *alex, pool: 2}
+  - {name: vgg19, label: "VGG-19", group: "Classic CNNs", layers: &vgg [features.4, features.9, features.18, features.27, features.36, classifier.4], pool: 2}
+  - {name: vgg19, untrained: true, label: "VGG-19 untrained", layers: *vgg, pool: 2}
+  # -- transformers (patch embedding, blocks 3/6/9/12, final pooled vector; CLS + 2x2 patch grid per block)
+  - {name: vit_b_16, label: "ViT-B/16 (ImageNet labels)", group: "Transformers", layers: &vit [conv_proj, encoder.layers.encoder_layer_2, encoder.layers.encoder_layer_5, encoder.layers.encoder_layer_8, encoder.layers.encoder_layer_11, encoder.ln], pool: 2}
+  - {name: vit_b_16, untrained: true, label: "ViT-B/16 untrained", layers: *vit, pool: 2}
+  - {name: dinov2_base, label: "DINOv2 ViT-B/14 (no labels)", group: "Transformers", baseline: vit_b_16__untrained, layers: [block0, block3, block6, block9, block12, pooled], pool: 2}
+  - {name: clip_vit_b16, label: "CLIP ViT-B/16 (captions)", group: "Transformers", baseline: vit_b_16__untrained, layers: [block0, block3, block6, block9, block12, embed], pool: 2}
+  # CLIP ResNet-50 has a slightly different stem and attention pooling, and the transformers differ in detail
+  # from ViT-B/16; their "untrained" comparison is the nearest torchvision architecture.
+
+extract: {batch_size: 64, device: auto, dtype: float32, num_workers: 4}
+
+analysis: {suite: core, primary_model: resnet50, primary_layer: avgpool, folds: 5, repeats: 10, max_ratio: 1.5, permutations: 1000}

@@ -8,6 +8,7 @@ Output: results/<run>/features/<model_key>.npz with
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import time
 
@@ -55,7 +56,11 @@ class ImageSet(Dataset):
 def _device(pref: str) -> torch.device:
     if pref == "auto":
         if torch.cuda.is_available():
-            return torch.device("cuda")
+            try:  # the GPU may be too old for this PyTorch build (e.g. V100 with recent wheels)
+                torch.nn.functional.conv2d(torch.ones(1, 1, 4, 4, device="cuda"), torch.ones(1, 1, 2, 2, device="cuda"))
+                return torch.device("cuda")
+            except RuntimeError as e:
+                print(f"[extract] WARNING: GPU {torch.cuda.get_device_name()} unusable, running on CPU: {e}")
         if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
             return torch.device("mps")
         return torch.device("cpu")
@@ -95,6 +100,13 @@ def _zero_shot(enc: Encoder, man: pd.DataFrame, img_emb: np.ndarray, device) -> 
     return pred, texts
 
 
+def _signature(cfg: dict, m: dict, man: pd.DataFrame) -> str:
+    """Changes whenever the images, the seed or the readout of this model change."""
+    s = json.dumps([m, cfg["seed"], cfg["image_size"], cfg["stimuli"], cfg["extract"].get("dtype"),
+                    man["image_path"].tolist()], sort_keys=True, default=str)
+    return hashlib.md5(s.encode()).hexdigest()
+
+
 def extract_all(cfg: dict, man: pd.DataFrame, force: bool = False) -> None:
     out_dir = run_dir(cfg) / "features"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -108,7 +120,8 @@ def extract_all(cfg: dict, man: pd.DataFrame, force: bool = False) -> None:
         meta_p = out_dir / f"{key}.json"
         if path.exists() and meta_p.exists() and not force:
             meta = json.loads(meta_p.read_text())
-            if meta.get("n_rows") == len(man) and meta.get("first_last") == [sig[0], sig[-1]]:
+            if meta.get("n_rows") == len(man) and meta.get("first_last") == [sig[0], sig[-1]] \
+                    and meta.get("sig", _signature(cfg, m, man)) == _signature(cfg, m, man):  # no sig: older cache
                 print(f"[extract] {key}: cached")
                 continue
         t0 = time.time()
@@ -117,7 +130,8 @@ def extract_all(cfg: dict, man: pd.DataFrame, force: bool = False) -> None:
             from .train import counter_path
 
             ckpt = str(counter_path(cfg))
-        enc = Encoder(m["name"], m.get("untrained", False), cfg["seed"], ckpt=ckpt).to(device)
+        enc = Encoder(m["name"], m.get("untrained", False), cfg["seed"], ckpt=ckpt,
+                      layers=m.get("layers"), pool=m.get("pool", 1)).to(device)
         ds = ImageSet(man["image_path"], cfg["image_size"], enc.mean, enc.std)
         dl = DataLoader(ds, batch_size=ecfg.get("batch_size", 32), num_workers=ecfg.get("num_workers", 0))
         feats = {ln: [] for ln in enc.layers}
@@ -130,9 +144,12 @@ def extract_all(cfg: dict, man: pd.DataFrame, force: bool = False) -> None:
             zs, texts = _zero_shot(enc, man.reset_index(drop=True), arrays["L::embed"].astype(np.float32), device)
             arrays["zs_pred"] = zs
             arrays.update(texts)
+        bad = [k for k, v in arrays.items() if k.startswith("L::") and not np.isfinite(v).all()]
+        if bad:
+            raise FloatingPointError(f"{key}: non-finite activations in {bad}; set extract.dtype: float32")
         np.savez_compressed(path, **arrays)
         meta_p.write_text(json.dumps(dict(model=m["name"], key=key, family=enc.family, untrained=bool(m.get("untrained")),
-                                          layers=enc.layers, n_rows=len(man), first_last=[sig[0], sig[-1]],
+                                          layers=enc.layers, n_rows=len(man), sig=_signature(cfg, m, man), first_last=[sig[0], sig[-1]],
                                           seconds=round(time.time() - t0, 1)), indent=1))
         print(f"[extract] {key}: {len(man)} images x {len(enc.layers)} layers in {time.time() - t0:.0f}s -> {rel(path)}")
         del enc, feats, arrays, dl, ds

@@ -1,0 +1,13 @@
+# Quick check of the photo pipeline (downloads about 100 photos).
+run_name: smoke_photos
+seed: 0
+image_size: 224
+numbers: [4, 5, 6, 7]
+stimuli: {items: [], sets: [], symbols: [], scenes: {types: []}}
+datasets:
+  pixmo_count: {enabled: true, split: train, layouts: true, counts: [4, 5, 6, 7], per_layout: 12, grouped_min: 1.5}
+models:
+  - {name: resnet50, layers: &stages [conv1, layer1, layer2, layer3, layer4, avgpool], pool: 2}
+  - {name: resnet50, untrained: true, layers: *stages, pool: 2}
+extract: {batch_size: 32, device: auto, dtype: float32, num_workers: 0}
+analysis: {suite: core, primary_layer: avgpool, folds: 3, repeats: 2, max_ratio: 1.5, permutations: 20}

@@ -4,7 +4,9 @@
   python -m numsense data     -c configs/default.yaml   # download / convert real datasets
   python -m numsense extract  -c configs/default.yaml   # cache layer activations per model
   python -m numsense analyze  -c configs/default.yaml   # tables, figures, report.md
-  python -m numsense all      -c configs/default.yaml   # everything
+  python -m numsense all      -c configs/default.yaml   # everything, for one seed
+  python -m numsense prefetch -c configs/default.yaml   # download weights + photos only (login node)
+  python -m numsense aggregate -c configs/default.yaml  # hypothesis tests across seeds + photos
   python -m numsense preview  -c configs/default.yaml   # contact sheet of stimuli per unit
 """
 from __future__ import annotations
@@ -22,6 +24,7 @@ def build_manifest(cfg, force=False) -> pd.DataFrame:
     from .stimuli.build import build_synthetic
 
     parts = [build_synthetic(cfg, force)]
+    parts = [p for p in parts if not p.empty]
     ext = fetch_all(cfg, force)
     if not ext.empty:
         parts.append(ext)
@@ -77,8 +80,12 @@ def preview(cfg, man, per_unit=8):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="numsense")
-    ap.add_argument("cmd", choices=["stimuli", "data", "train-counter", "extract", "vlm", "analyze", "all", "preview"])
+    ap.add_argument("cmd", choices=["stimuli", "data", "train-counter", "extract", "vlm", "analyze", "all", "preview",
+                                    "prefetch", "aggregate", "list-models"])
     ap.add_argument("-c", "--config", default="configs/default.yaml")
+    ap.add_argument("--seed", type=int, default=None, help="replicate to run (configs with n_seeds)")
+    ap.add_argument("--model", default=None,
+                    help="only these models (comma-separated keys, e.g. resnet50,resnet50__untrained)")
     ap.add_argument("--force", action="store_true", help="rebuild cached stimuli / features")
     ap.add_argument("--keep-awake", action="store_true",
                     help="Windows: block idle sleep while this process runs (released automatically on exit)")
@@ -88,8 +95,35 @@ def main(argv=None):
 
         ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
         ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
-    cfg = load_config(a.config)
+    cfg = load_config(a.config, a.seed)
     seed_everything(cfg["seed"])
+    from .models.registry import model_key
+
+    if a.cmd == "list-models":  # one key per line, for SLURM arrays
+        print("\n".join(model_key(m) for m in cfg["models"]))
+        return
+    if a.model:
+        want = a.model.split(",")
+        keys = [model_key(m) for m in cfg["models"]]
+        if set(want) - set(keys):
+            raise SystemExit(f"--model {sorted(set(want) - set(keys))} not in {a.config}; choose from {keys}")
+        cfg["models"] = [m for m in cfg["models"] if model_key(m) in want]
+        cfg["_model_subset"] = True
+    if a.cmd == "prefetch":
+        from .datasets import fetch_all
+        from .models.registry import Encoder
+
+        for m in cfg["models"]:
+            if not m.get("untrained"):
+                Encoder(m["name"], layers=m.get("layers"))
+                print(f"[prefetch] {m['name']} weights ready")
+        fetch_all(cfg, a.force)
+        return
+    if a.cmd == "aggregate":
+        from .analysis.aggregate import aggregate
+
+        aggregate(cfg)
+        return
     if a.cmd == "stimuli":
         from .stimuli.build import build_synthetic
 
@@ -115,9 +149,15 @@ def main(argv=None):
 
         run_vlm(cfg, man)
     if a.cmd in ("analyze", "all"):
-        from .analysis.run import analyze
+        suite = cfg["analysis"].get("suite", "extensions")
+        if suite in ("core", "all"):
+            from .analysis.groupitizing import run_core
 
-        analyze(cfg, man)
+            run_core(cfg, man)
+        if suite in ("extensions", "all"):
+            from .analysis.run import analyze
+
+            analyze(cfg, man)
 
 
 if __name__ == "__main__":

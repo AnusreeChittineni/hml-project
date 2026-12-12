@@ -1,0 +1,20 @@
+# Photos for configs/smoke_models.yaml.
+run_name: smoke_models_photos
+seed: 0
+image_size: 224
+numbers: [4, 5, 6, 7]
+stimuli: {items: [], sets: [], symbols: [], scenes: {types: []}}
+datasets:
+  pixmo_count: {enabled: true, split: train, layouts: true, counts: [4, 5, 6, 7], per_layout: 12, grouped_min: 1.5}
+models:
+  - {name: resnet50, label: "ResNet-50 (ImageNet labels)", group: "ResNet-50, training", layers: &res [conv1, layer1, layer2, layer3, layer4, avgpool], pool: 2}
+  - {name: resnet50, untrained: true, label: "ResNet-50 untrained", layers: *res, pool: 2}
+  - {name: dino_resnet50, label: "ResNet-50 DINO (no labels)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  - {name: clip_resnet50, label: "ResNet-50 CLIP (captions)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  - {name: alexnet, label: "AlexNet", group: "Classic CNNs", layers: &alex [features.1, features.4, features.7, features.9, features.11, classifier.5], pool: 2}
+  - {name: alexnet, untrained: true, label: "AlexNet untrained", layers: *alex, pool: 2}
+  - {name: vit_b_16, label: "ViT-B/16 (ImageNet labels)", group: "Transformers", layers: &vit [conv_proj, encoder.layers.encoder_layer_2, encoder.layers.encoder_layer_5, encoder.layers.encoder_layer_8, encoder.layers.encoder_layer_11, encoder.ln], pool: 2}
+  - {name: vit_b_16, untrained: true, label: "ViT-B/16 untrained", layers: *vit, pool: 2}
+  - {name: dinov2_base, label: "DINOv2 ViT-B/14 (no labels)", group: "Transformers", baseline: vit_b_16__untrained, layers: [block0, block3, block6, block9, block12, pooled], pool: 2}
+extract: {batch_size: 32, device: auto, dtype: float32, num_workers: 0}
+analysis: {suite: core, primary_model: resnet50, primary_layer: avgpool, folds: 3, repeats: 2, max_ratio: 1.5, permutations: 20}

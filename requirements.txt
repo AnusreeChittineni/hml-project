@@ -1,6 +1,7 @@
 torch>=2.3
 torchvision>=0.18
 transformers>=4.45
+open_clip_torch>=2.24  # CLIP ResNet-50 (model comparison)
 datasets>=2.19
 numpy
 pandas

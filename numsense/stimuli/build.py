@@ -13,10 +13,56 @@ import pandas as pd
 from tqdm import tqdm
 
 from ..config import rel, stimuli_dir
+from .cues import size_spacing
 from .arrange import grid_shape, valid_group_sizes
+from .matched import draw_yokes, place_matched
 from .scenes import render_scene
 from .sets import render_set
 from .symbols import render_symbol
+
+
+def _matched_rows(cfg: dict, save) -> list[dict]:
+    """Core design: every arrangement of a count is drawn from the same yokes (item size, convex hull,
+    icon type, background). If a yoke cannot be laid out in some arrangement it is replaced for ALL of
+    them, so the arrangements stay matched."""
+    sc, size, seed = cfg["stimuli"], cfg["image_size"], cfg["seed"]
+    K, jit = sc["per_cell"], sc["jitter"]
+    asp = jit.get("grid_max_aspect", 2.0)
+    fac = sc.get("factorial") or {}
+    rows, replaced = [], 0
+    for n in tqdm(cfg["numbers"], desc="matched stimuli"):
+        cells = []
+        for arr in sc["arrangements"]:
+            if arr == "groups":
+                cells += [("groups", g) for g in valid_group_sizes(n, sc["group_sizes"])]
+            elif arr == "random" or grid_shape(n, asp):
+                cells.append((arr, None))
+        if n in fac.get("totals", []):
+            cells += [("factorial", g) for g in fac["group_sizes"]]
+        yokes = draw_yokes(n, K, seed, jit)
+        for item in sc["items"]:
+            for i in range(K):
+                for attempt in range(40):
+                    y = yokes[i] if attempt == 0 else draw_yokes(n, K, f"{seed}/{item}/{i}/{attempt}", jit)[0]
+                    rngs = {c: random.Random(f"{seed}/{item}/{n}/{i}/{attempt}/{c}") for c in cells}
+                    try:
+                        lay = {c: place_matched(n, y["radius"], y["hull"], "groups" if c[0] == "factorial" else c[0],
+                                                rngs[c], size, c[1], max_aspect=asp) for c in cells}
+                        break
+                    except ValueError:
+                        replaced += 1
+                else:
+                    raise RuntimeError(f"no matched layout for {item} n={n}: widen stimuli.jitter")
+                for (arr, g), (placed, meta) in lay.items():
+                    img, m = render_set(item, n, rngs[(arr, g)], size, category=y["category"], bg=y["bg"],
+                                        layout=(placed, meta))
+                    m["arrangement"] = arr
+                    cond = f"{item}_{arr}"
+                    name = f"n{n:02d}" + (f"_g{g}" if g else "") + f"_{i:04d}.png"
+                    rows.append(dict(image_path=save(img, f"set/{cond}", name), source="synthetic", format="set",
+                                     condition=cond, number=n, item=item, yoke=i, **m, **size_spacing(m, n)))
+    print(f"[stimuli] matched design: {len(rows)} images, {replaced} yokes redrawn")
+    return rows
 
 
 def build_synthetic(cfg: dict, force: bool = False) -> pd.DataFrame:
@@ -59,8 +105,11 @@ def build_synthetic(cfg: dict, force: bool = False) -> pd.DataFrame:
         return True
 
     # structured sets: same counts as random scatter, groups of g, and r x c grids
+    matched = bool(sc.get("jitter"))
+    if matched:
+        rows += _matched_rows(cfg, save)
     group_sizes = sc.get("group_sizes", [2, 3, 4, 5, 6])
-    for item in sc.get("items", []):
+    for item in [] if matched else sc.get("items", []):
         for arr in sc.get("arrangements", ["random"]):
             for n in tqdm(numbers, desc=f"set/{item}_{arr}"):
                 gs = valid_group_sizes(n, group_sizes) if arr == "groups" else [None]
@@ -72,7 +121,7 @@ def build_synthetic(cfg: dict, force: bool = False) -> pd.DataFrame:
                             break
     # factorial: totals x group sizes, fully crossed (unit-level total vs group-size analysis)
     fac = sc.get("factorial") or {}
-    for item in fac.get("items", []):
+    for item in [] if matched else fac.get("items", []):
         for n in fac.get("totals", []):
             for g in fac.get("group_sizes", []):
                 for i in range(fac.get("per_cell", K)):
@@ -115,6 +164,8 @@ def build_synthetic(cfg: dict, force: bool = False) -> pd.DataFrame:
                 sid += 1
 
     df = pd.DataFrame(rows)
+    if df.empty:
+        return df
     df["unit"] = df["format"] + "/" + df["condition"]
     out.mkdir(parents=True, exist_ok=True)
     df.to_csv(man_path, index=False)
