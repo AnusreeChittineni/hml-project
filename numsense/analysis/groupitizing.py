@@ -34,28 +34,43 @@ Z_CLIP = 5.0
 ALPHAS = np.logspace(-5, 3, 17)
 
 
-def ridge_predict(Xtr, Y, Xte) -> np.ndarray:
-    """Standardise -> ridge with intercept, penalty chosen by leave-one-out error on the training
-    rows. Solved in image space (rows << features). Y may have several columns."""
+class RidgeDecoder:
+    def __init__(self, ok, mu, sd, z0, weights, intercept, alphas, fallback=None):
+        self.ok = ok
+        self.mu = mu
+        self.sd = sd
+        self.z0 = z0
+        self.weights = weights
+        self.intercept = intercept
+        self.alphas = alphas
+        self.fallback = fallback
+
+    def predict(self, Xte: np.ndarray, squeeze: bool = True) -> np.ndarray:
+        if self.fallback is not None:
+            out = np.repeat(self.fallback[None], len(Xte), 0)
+            return out[:, 0] if squeeze and out.shape[1] == 1 else out
+        Zt = np.clip((Xte[:, self.ok] - self.mu) / self.sd, -Z_CLIP, Z_CLIP).astype(np.float64) - self.z0
+        out = Zt @ self.weights + self.intercept
+        return out[:, 0] if squeeze and out.shape[1] == 1 else out
+
+
+def fit_ridge_decoder(Xtr: np.ndarray, Y: np.ndarray) -> RidgeDecoder:
     Y = np.asarray(Y, float)
     Y2 = Y[:, None] if Y.ndim == 1 else Y
     mu, sd = Xtr.mean(0), Xtr.std(0)
     ok = sd > 1e-8
     if not ok.any():
-        out = np.repeat(Y2.mean(0)[None], len(Xte), 0)
-        return out[:, 0] if Y.ndim == 1 else out
-    # z-scores are clipped: a channel that is almost silent in training can jump to z > 100 on one
-    # held-out image and dominate its prediction
+        return RidgeDecoder(ok, mu, sd, None, None, None, None, fallback=Y2.mean(0))
     Z = np.clip((Xtr[:, ok] - mu[ok]) / sd[ok], -Z_CLIP, Z_CLIP).astype(np.float64)
     Z0 = Z.mean(0)
     Z -= Z0
-    Zt = np.clip((Xte[:, ok] - mu[ok]) / sd[ok], -Z_CLIP, Z_CLIP).astype(np.float64) - Z0
     n, p = Z.shape
     ev, V = np.linalg.eigh(Z @ Z.T / p)
     ev = np.clip(ev, 0, None)
     ym = Y2.mean(0)
     VY = V.T @ (Y2 - ym)
     best = np.full(Y2.shape[1], np.inf)
+    best_a = np.zeros(Y2.shape[1])
     C = np.zeros_like(Y2)
     for a in ALPHAS:
         s = 1 / (ev + a)
@@ -63,9 +78,16 @@ def ridge_predict(Xtr, Y, Xte) -> np.ndarray:
         loo = a * c / (a * (V ** 2 @ s) - 1 / n)[:, None]
         err = (loo ** 2).mean(0)
         for j in np.flatnonzero(err < best):
-            best[j], C[:, j] = err[j], c[:, j]
-    out = Zt @ Z.T / p @ C + ym
-    return out[:, 0] if Y.ndim == 1 else out
+            best[j], best_a[j], C[:, j] = err[j], a, c[:, j]
+    W = (Z.T @ C) / p
+    return RidgeDecoder(ok, mu[ok], sd[ok], Z0, W, ym, best_a)
+
+
+def ridge_predict(Xtr, Y, Xte) -> np.ndarray:
+    """Standardise -> ridge with intercept, penalty chosen by leave-one-out error on the training
+    rows. Solved in image space (rows << features). Y may have several columns."""
+    Y = np.asarray(Y, float)
+    return fit_ridge_decoder(Xtr, Y).predict(Xte, squeeze=(Y.ndim == 1))
 
 
 def yoke_folds(number, yoke, folds, rng) -> np.ndarray:
@@ -115,6 +137,36 @@ def fit_choice(y, X) -> np.ndarray:
     return minimize(nll, x0, jac=True, method="L-BFGS-B", bounds=list(zip(lo, hi))).x / sc
 
 
+def weber_from_comparisons(ys, xs, cov_names, decode_rs, n_images, n_counts) -> dict:
+    y = np.concatenate(ys)
+    Xc = np.vstack(xs)
+    b_adj, b_raw = fit_choice(y, Xc), fit_choice(y, Xc[:, :1])
+    w, w_raw = 1.0 / b_adj[0], 1.0 / b_raw[0]
+    out = dict(
+        weber_w=float(w),
+        weber_w_raw=float(w_raw),
+        at_bound=bool(w < W_MIN * 1.01 or w > W_MAX * 0.99),
+        at_bound_raw=bool(w_raw < W_MIN * 1.01 or w_raw > W_MAX * 0.99),
+        choice_acc=float(y.mean()),
+        decode_r=float(np.mean(decode_rs)),
+        n_images=int(n_images),
+        n_counts=int(n_counts),
+    )
+    out.update({f"b_{c[4:]}": float(v) for c, v in zip(cov_names, b_adj[1:])})
+    return out
+
+
+def weber_from_predictions(pred: np.ndarray, df: pd.DataFrame, max_ratio: float = 1.5, folds=None) -> dict:
+    num = df["number"].to_numpy()
+    cov_names = [c for c in ("log_size", "log_spacing") if c in df and df[c].notna().all()]
+    cov = df[cov_names].to_numpy(float).reshape(len(df), -1)
+    fold = np.zeros(len(df), int) if folds is None else np.asarray(folds)
+    a, b = _comparisons(np.asarray(pred, float), num, cov, fold, max_ratio)
+    y_true = np.log(num)
+    r = float(np.corrcoef(pred, y_true)[0, 1]) if np.std(pred) > 0 and np.std(y_true) > 0 else 0.0
+    return weber_from_comparisons([a], [b], cov_names, [r], len(df), len(np.unique(num)))
+
+
 def decode_weber(X, df: pd.DataFrame, folds=5, repeats=10, seed=0, max_ratio=1.5) -> dict:
     """One arrangement. Several images may share (number, yoke), i.e. different group sizes: each
     repeat picks one, so every arrangement trains on the same number of images per count."""
@@ -136,14 +188,7 @@ def decode_weber(X, df: pd.DataFrame, folds=5, repeats=10, seed=0, max_ratio=1.5
         ys.append(a)
         xs.append(b)
         rs.append(np.corrcoef(pred, y)[0, 1] if pred.std() > 0 else 0.0)
-    y, Xc = np.concatenate(ys), np.vstack(xs)
-    b_adj, b_raw = fit_choice(y, Xc), fit_choice(y, Xc[:, :1])
-    w, w_raw = 1 / b_adj[0], 1 / b_raw[0]
-    out = dict(weber_w=w, weber_w_raw=w_raw, at_bound=bool(w < W_MIN * 1.01 or w > W_MAX * 0.99),
-               choice_acc=float(y.mean()), decode_r=float(np.mean(rs)), n_images=int(len(idx)),
-               n_counts=int(len(np.unique(num))))
-    out.update({f"b_{c[4:]}": v for c, v in zip(cov_names, b_adj[1:])})
-    return out
+    return weber_from_comparisons(ys, xs, cov_names, rs, len(idx), len(np.unique(num)))
 
 
 def _partial_r(pred, target, others) -> float:

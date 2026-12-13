@@ -1,0 +1,57 @@
+run_name: developmental
+n_seeds: 10
+seed: 0
+image_size: 224
+numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+          18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+
+stimuli:
+  items: [dots]
+  arrangements: [random, groups, grid]
+  sets: []
+  symbols: []
+  scenes: {types: []}
+  group_sizes: [2, 3, 4, 5]
+  factorial: {totals: [8, 12, 16], group_sizes: [2, 4], per_cell: 16}
+  jitter:
+    radius_ref: [3.6, 4.9]
+    hull_ref: [12000, 16000]
+    grid_max_aspect: 2.0
+
+developmental:
+  train_numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+  ood_numbers: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+  regimes: [mixed, random_only]
+  train_per_count: 300
+  val_per_cell: 6
+  eval_per_cell: 16
+  layers: [conv1, layer1, layer2, layer3, layer4, avgpool]
+  pool: 2
+
+train:
+  epochs: 30
+  batch_size: 64
+  lr: 0.0005
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  loss: smooth_l1
+  smooth_l1_beta: 0.1
+  augment_flips: true
+  amp: true
+  grad_clip: 1.0
+  device: auto
+  num_workers: 0
+  checkpoint_epochs: [0, 1, 2, 5, 10, 15, 20, 30]
+
+models:
+  - {name: resnet50, layers: [conv1, layer1, layer2, layer3, layer4, avgpool], pool: 2}
+
+extract: {batch_size: 64, device: auto, dtype: float32, num_workers: 0}
+
+analysis:
+  suite: developmental
+  primary_layer: avgpool
+  folds: 5
+  repeats: 10
+  max_ratio: 1.5

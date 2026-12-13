@@ -16,6 +16,7 @@ Code, design, tests and results for the HML project, all in this file.
 10. [Outputs and code layout](#10-outputs-and-code-layout)
 11. [Unit tests](#11-unit-tests)
 12. [Extensions (earlier, broader proposal)](#12-extensions-earlier-broader-proposal)
+13. [Developmental training, representation emergence, and OOD generalization](#13-developmental-training-representation-emergence-and-ood-generalization)
 
 ---
 
@@ -642,3 +643,126 @@ activations vary mostly along one axis that happens to correlate with *n* makes 
   stimulus files can be used for a short online human task (same counts, 700 ms exposure).
 * CPU-only runs are slow (hours). The VLM prompting step is optional, runs on a subset, and is
   much faster on a GPU.
+
+---
+
+## 13. Developmental training, representation emergence, and OOD generalization
+
+This extension (`configs/developmental.yaml`, `configs/smoke_developmental.yaml`) addresses three gaps left by the frozen ImageNet baseline experiments:
+
+1. **Training from scratch** (`numsense/models/train_scratch.py`): trains randomly initialized ResNet-50 (`weights=None`) on numerosity estimation over smaller counts (`1-16`).
+2. **Developmental representation tracking** (`numsense/models/extract_dev.py`, `numsense/analysis/developmental.py`): tracks total numerosity, group count, group size, and the grouping advantage across training epochs (`0..final`) and network layers (`conv1..avgpool`).
+3. **Out-of-distribution generalization** (`numsense/analysis/generalization.py`): evaluates both behavioral regression-head extrapolation and frozen ID-fitted representational decoder extrapolation to unseen larger counts (`18-30`).
+
+### 13.1 Research motivation and hypotheses
+
+Evaluating only a frozen ImageNet-pretrained ResNet-50 against an untrained network shows that ImageNet training induces a late-layer grouping advantage, but it cannot reveal *when* during numerosity learning total number, group count, group size, and grouping precision emerge, nor whether exposure to grouped arrays is necessary or whether learned representations extrapolate beyond the training range.
+
+| Hypothesis | Role | Operational test |
+|---|---|---|
+| **D1** | Primary | Total numerosity decodability (`id_total_r` at `avgpool`) increases from Epoch 0 to final epoch in `scratch_mixed` |
+| **D2** | Primary | Group-count partial correlation (`r_group_count_partial_total` at `avgpool`) increases from Epoch 0 to final epoch in `scratch_mixed` |
+| **D3** | Primary | Grouping advantage (`adv_groups = log(w_random / w_groups)` at `avgpool`) increases from Epoch 0 to final epoch in `scratch_mixed` |
+| **D4** | Primary | Grouping advantage rises across network layers (`slope > 0`) at the final epoch of `scratch_mixed` |
+| **D5** | Primary | `scratch_mixed` and `scratch_random` differ in final `avgpool` grouping advantage (paired two-sided comparison) |
+| **D6** | Primary | Behavioral OOD MAE (`18-30`, matched counts) beats the constant training-set mean baseline |
+| **D7** | Primary | Representational OOD grouping advantage (`avgpool`, `18-30`) remains `> 0` for `scratch_mixed` |
+| Supporting | Supporting / Exploratory | Random-only emergence, mixed vs ImageNet comparison, grid advantage, group-size decoding, cross-group-size transfer, and ID-vs-OOD paired advantage difference |
+
+### 13.2 Dataset construction, splits, and leakage prevention
+
+Datasets are generated per replicate seed by `numsense/stimuli/developmental.py` using the DeWind-style cue-jittered `dots` generator (`numsense/stimuli/matched.py`, `numsense/stimuli/sets.py`):
+
+* **Independent splits with disjoint seeds and yokes:** `train_mixed`, `train_random`, `val`, `id_test`, `ood_test`, and `factorial` each use an independent split-specific RNG namespace (`dev/<seed>/<split>`), ensuring that matched appearance draws (`yoke_uid`) never leak across splits.
+* **Training splits (`train_numbers`, default `1-16`):**
+  * `train_mixed`: `train_per_count` images per count, balanced across valid arrangements (`random`, `groups`, `grid`) at each count and across valid group sizes within `groups`.
+  * `train_random`: identical count budget per number, restricted to `random` arrays only (supporting control testing whether explicit exposure to grouped/grid layouts is required).
+* **Evaluation splits:**
+  * `val` (`1-16`, matched across arrangements): used exclusively for monitoring validation loss/MAE and selecting `best_val.pt`.
+  * `id_test` (`1-16`, matched across arrangements): fixed held-out in-distribution evaluation set shared across all checkpoints and model conditions within a seed.
+  * `ood_test` (`18-30`, matched across arrangements): fixed held-out out-of-distribution set excluded completely from training, validation, checkpoint selection, and decoder fitting.
+  * `factorial` (`totals: [8, 12, 16]`, `group_sizes: [2, 4]`): orthogonal in-distribution crossed design for total vs. group-count vs. group-size analyses.
+* **Group-size configuration note:** The project abstract specifies groups of up to five items, whereas `configs/default.yaml` uses `group_sizes: [2, 3, 4, 5, 6]`. To preserve compatibility with completed core results, `configs/default.yaml` is left unchanged; the developmental configs set `group_sizes: [2, 3, 4, 5]` and factorial `group_sizes: [2, 4]`, which keeps all factorial totals inside `1-16` while matching the abstract's group-size bound.
+* **Recorded visual cues:** Item radius, total area, convex hull area, hull corners, density, total perimeter, mean nearest-neighbor distance (`nn_dist`), and DeWind `log_size` / `log_spacing` are recorded per image in `manifest.csv`. Local proximity (`nn_dist`) remains inherently tied to spatial grouping.
+* **Leakage checks:** `verify_split_integrity` asserts disjoint `image_path`, `yoke_uid`, and `seed_tag` across all splits, and disjoint count ranges between `train`/`val`/`id_test` and `ood_test`.
+
+### 13.3 Model architecture and training
+
+* **Architecture:** `torchvision.models.resnet50(weights=None)` with `fc` replaced by `nn.Linear(2048, 1)` predicting unconstrained scalar log numerosity (`log n`). No pretrained weights are loaded.
+* **Objective & evaluation:** Smooth L1 loss (`beta = 0.1`, configurable to MSE) in log space; predictions are exponentiated (`exp(pred_log)`) into count space without clamping to the training range.
+* **Training & checkpointing:** AdamW (`lr = 5e-4`, `weight_decay = 1e-4`), cosine LR schedule, optional horizontal/vertical flips (count- and cue-preserving symmetries), and CUDA mixed precision when available.
+* **Checkpoint schedule:** `epoch_0.pt` (exact random initialization prior to any gradient step), intermediate scheduled epochs (`[0, 1, 2, 5, 10, 15, 20, 30]` in `developmental.yaml`), `best_val.pt` (lowest `val_loss`), and `last.pt` (for `--resume`). Every checkpoint stores initialization seed, regime, epoch, split metadata, metrics, and a SHA256 `ckpt_hash` of parameter tensors.
+
+### 13.4 Developmental representation analysis
+
+Feature extraction (`numsense/models/extract_dev.py`) runs in `eval()` mode without gradients over the fixed `id_test`, `ood_test`, and `factorial` splits for every checkpoint and the frozen `ImageNet` ResNet-50 reference (`conv1, layer1, layer2, layer3, layer4, avgpool` with `pool = 2`). Cache signatures include `ckpt_hash`, checkpoint tag/epoch, layer configuration, and evaluation paths to prevent stale or cross-checkpoint reuse.
+
+At every checkpoint and layer (`numsense/analysis/developmental.py`):
+
+* **Total numerosity:** cross-validated ridge regression on `log(n)` (`yoke_folds`) over `id_test` (`id_total_r`, `id_total_r2`, `id_total_mae_log`, `id_total_mae_count`, `id_total_exact_acc`).
+* **Factorial decoding:** on `factorial`, joint ridge decoding of `log(total)`, `log(n_groups)`, and `log(group_size)` with `log_size` and `log_spacing` covariates controlled via partial correlations (`r_total_partial_ngroups`, `r_total_partial_groupsize`, `r_group_count_partial_total`, `r_group_size_partial_total`), plus cross-factor generalization (`total_cross_gs_r`, `gs_cross_total_r`).
+* **Identifiability limitation:** For equal-sized groups, `total = n_groups * group_size` (`log n = log k + log g`). These three quantities therefore have only two independent degrees of freedom: holding `total` constant makes `group_count` and `group_size` strictly inversely collinear. Decodability of all three quantities must not be interpreted as proof of three independent mechanisms.
+* **Grouping advantage:** cue-adjusted Weber fractions `weber_w` and unadjusted `weber_w_raw` per arrangement (`random`, `groups`, `grid`) at matched ID counts (`[4, 6, 8, 9, 12, 15, 16]`), `adv_groups = log(w_random / w_groups)`, `adv_grid = log(w_random / w_grid)`, and bound flags (`at_bound` at `[0.01, 5.0]`).
+
+### 13.5 Behavioral vs. representational OOD generalization
+
+`numsense/analysis/generalization.py` separates two distinct forms of extrapolation to unseen counts (`18-30`):
+
+1. **Behavioral generalization:** evaluates the from-scratch regression head directly on `id_test` and `ood_test` without retraining or recalibration, reporting MAE, RMSE, mean signed error (bias), relative error, exact rounded accuracy, correlation, and behavioral Weber fractions, benchmarked against constant baselines computed strictly from the training split (`baseline_train_mean`, `baseline_train_median`, `baseline_train_log_mean`).
+2. **Representational generalization:** for each condition (Epoch 0, ImageNet, intermediate and final `scratch_mixed` / `scratch_random` checkpoints) and each layer, fits `RidgeDecoder` (`fit_ridge_decoder`: scaler, `Z_CLIP = 5`, LOO `alpha` selection, linear weights) strictly on ID counts (`id_test` matched counts), freezes the preprocessing and decoder, applies it to `ood_test` matched counts (`[18, 20, 24, 25, 28, 30]`), and estimates OOD Weber fractions (`weber_from_comparisons`) directly from those held-out predictions without refitting on OOD counts. Both precision (`weber_w`, `adv_groups`) and absolute error/bias (`mae`, `mean_signed_err`, `log_bias`) are reported so precision is never conflated with unbiased absolute extrapolation.
+
+### 13.6 Statistical methodology and outputs
+
+* **Unit of replication:** `seed` (independent stimulus draws, model initializations, and CV splits). Individual images, layers, and epochs within a seed are never treated as independent replicates.
+* **Multiple-comparison control:** Primary hypotheses (`D1-D7`) are tested across seeds using one-sample/paired t-tests with 95% t-CIs and Holm correction together. Supporting and exploratory layer-by-epoch tests are uncorrected and labeled separately. Seeds `< 3` or saturated Weber fits (`at_bound`) are flagged explicitly.
+
+Outputs in `results/<run_name>/`:
+
+| File | Contents |
+|---|---|
+| `summary.md` | Verdicts, ID/OOD tables, bound flags, embedded figures |
+| `hypotheses.csv` | Primary (`D1-D7`) and supporting/exploratory tests across seeds |
+| `results_tidy.csv` | Long-format table (`condition, seed, checkpoint, epoch, layer, arrangement, count_range, metric, value`) |
+| `training_log.csv`, `behavioral_summary.csv` | Training dynamics and behavioral ID/OOD metrics |
+| `weber_summary.csv`, `dev_advantage.csv`, `dev_representations.csv` | Developmental Weber fractions, grouping advantages, and representation scores |
+| `repr_ood_summary.csv`, `dev_repr_ood_advantage.csv` | Frozen-decoder OOD precision, bias, and grouping advantage |
+| `figures/fig1_training_dynamics.png` | Loss, MAE, and exact accuracy vs. training epoch |
+| `figures/fig2_representation_development.png` | Total numerosity, group count, and group size decoding across epochs |
+| `figures/fig3_layer_by_epoch_heatmaps.png` | Layer-by-epoch heatmaps for total, group count, and group size |
+| `figures/fig4_grouping_advantage_development.png` | Grouping advantage across layers and training epochs vs. Epoch 0 & ImageNet |
+| `figures/fig5_numerosity_extrapolation.png` | Actual vs. predicted numerosity (`1-30`) by arrangement with train/OOD boundary |
+| `figures/fig6_ood_performance.png` | OOD MAE, relative error, and Weber `w` across conditions and arrangements |
+| `figures/fig7_id_vs_ood_grouping_advantage.png` | In-distribution vs. out-of-distribution grouping advantage across conditions and layers |
+
+### 13.7 Running locally and on PACE
+
+Smoke run (1 seed, small dataset — for pipeline verification only, not scientific inference):
+
+```bash
+.venv/Scripts/python -m numsense dev-all -c configs/smoke_developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-aggregate -c configs/smoke_developmental.yaml
+```
+
+Individual commands (resumable, cached):
+
+```bash
+.venv/Scripts/python -m numsense dev-data      -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-train     -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-extract   -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-analyze   -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-ood       -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-aggregate -c configs/developmental.yaml
+```
+
+Full experiment on PACE (10 independent seed GPU jobs + aggregation):
+
+```bash
+python -m numsense prefetch -c configs/developmental.yaml   # once on login node if ResNet-50 weights are not yet cached
+bash pace/submit_developmental.sh
+```
+
+Unit and integration tests (`tests/test_developmental.py`, `tests/test_generalization.py`):
+
+```bash
+.venv/Scripts/python -m pytest -q
+```
