@@ -81,7 +81,7 @@ def preview(cfg, man, per_unit=8):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="numsense")
     ap.add_argument("cmd", choices=["stimuli", "data", "train-counter", "extract", "vlm", "analyze", "all", "preview",
-                                    "prefetch", "aggregate", "list-models",
+                                    "prefetch", "aggregate", "list-models", "combine-models", "publish-models",
                                     "dev-data", "dev-train", "dev-extract", "dev-analyze", "dev-ood", "dev-aggregate", "dev-all"])
     ap.add_argument("-c", "--config", default="configs/default.yaml")
     ap.add_argument("--seed", type=int, default=None, help="replicate to run (configs with n_seeds)")
@@ -115,13 +115,26 @@ def main(argv=None):
         cfg["_model_subset"] = True
     if a.cmd == "prefetch":
         from .datasets import fetch_all
-        from .models.registry import Encoder
+        from .models.registry import SPECS, Encoder
 
         for m in cfg["models"]:
-            if not m.get("untrained"):
+            if not m.get("untrained") and SPECS[m["name"]]["kind"] != "scratch_ckpt":
                 Encoder(m["name"], layers=m.get("layers"))
                 print(f"[prefetch] {m['name']} weights ready")
         fetch_all(cfg, a.force)
+        return
+    if a.cmd == "combine-models":
+        from .analysis.aggregate import aggregate, ensure_models_archive_unpacked
+
+        ensure_models_archive_unpacked()
+        aggregate(cfg)
+        return
+    if a.cmd == "publish-models":
+        from .analysis.aggregate import publish_model_comparison
+        from .config import ROOT
+
+        out_dir = publish_model_comparison(ROOT / "results" / cfg["base_run_name"], force=a.force)
+        print(f"[publish] published model comparison -> {rel(out_dir)}")
         return
     is_dev = cfg["analysis"].get("suite") == "developmental" or a.cmd.startswith("dev-")
     regimes = a.regime.split(",") if a.regime else None

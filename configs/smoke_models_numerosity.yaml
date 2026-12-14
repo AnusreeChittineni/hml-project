@@ -1,0 +1,40 @@
+run_name: smoke_models_numerosity
+n_seeds: 1
+seed: 0
+image_size: 224
+numbers: [4, 6, 8, 9, 12, 16, 18, 20, 24, 30]
+
+stimuli_source_run: models
+train_stimuli_check_run: developmental
+
+stimuli:
+  per_cell: 6
+  items: [dots, clipart]
+  arrangements: [random, groups, grid]
+  sets: []
+  symbols: []
+  scenes: {types: []}
+  group_sizes: [2, 3, 4, 5, 6]
+  factorial: {totals: [12, 18, 24], group_sizes: [2, 3, 6]}
+  jitter:
+    radius_ref: [3.6, 4.9]
+    hull_ref: [12000, 16000]
+    grid_max_aspect: 2.0
+
+datasets: {}
+
+models:
+  - {name: resnet50_num_mixed, label: "ResNet-50 Numerosity (mixed)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: &res [conv1, layer1, layer2, layer3, layer4, avgpool], pool: 2, ckpt_run: developmental, regime: mixed, epoch: 30}
+  - {name: resnet50_num_random, label: "ResNet-50 Numerosity (random-only)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2, ckpt_run: developmental, regime: random_only, epoch: 30}
+
+extract: {batch_size: 32, device: auto, dtype: float32, num_workers: 0}
+
+analysis:
+  suite: core
+  primary_model: resnet50
+  primary_layer: avgpool
+  allow_missing_primary: true
+  folds: 3
+  repeats: 2
+  max_ratio: 1.5
+  photos_run: models_numerosity_photos

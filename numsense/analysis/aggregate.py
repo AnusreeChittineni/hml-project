@@ -106,9 +106,16 @@ def _depth_diff(d, x="layer_idx"):
 
 
 def aggregate(cfg: dict) -> pd.DataFrame:
+    from pathlib import Path
+
     base = ROOT / "results" / cfg["base_run_name"]
+    base.mkdir(parents=True, exist_ok=True)
     acfg = cfg["analysis"]
-    seed_dirs = sorted(p for p in base.glob("seed*") if p.is_dir())
+    merge_runs = cfg.get("merge_runs") or []
+    if merge_runs:
+        seed_dirs = [p for r in merge_runs for p in sorted((ROOT / "results" / r).glob("seed*")) if p.is_dir()]
+    else:
+        seed_dirs = sorted(p for p in base.glob("seed*") if p.is_dir())
     w = _annotate(_read(seed_dirs, "core_weber"), cfg)
     if w.empty:
         raise SystemExit(f"no seed*/core_weber*.csv in {rel(base)}: run the replicates first")
@@ -116,14 +123,31 @@ def aggregate(cfg: dict) -> pd.DataFrame:
     info = model_info(cfg)
     pm = acfg.get("primary_model", "resnet50")
     pb = (info.get(pm) or {}).get("baseline") or pm + "__untrained"
-    if pm not in set(w["model"]):
-        raise SystemExit(f"primary model {pm} has no results in {rel(base)}")
     want = int(cfg.get("n_seeds") or 0)
     for k, g in w.groupby("model"):
         if g["seed"].nunique() != want:
             print(f"[aggregate] WARNING: {k}: {g['seed'].nunique()} of {want} seeds found: {sorted(g['seed'].unique().tolist())}")
-    n_seeds = w.loc[w["model"] == pm, "seed"].nunique()
+
     adv, raw = advantages(w), advantages(w, "weber_w_raw")
+    ws = w.groupby(["model", "item", "layer_idx", "layer", "depth", "is_primary", "arrangement"]).agg(
+        w_mean=("weber_w", "mean"), w_sd=("weber_w", "std"), w_raw_mean=("weber_w_raw", "mean"),
+        choice_acc=("choice_acc", "mean"), decode_r=("decode_r", "mean"), b_size=("b_size", "mean"),
+        b_spacing=("b_spacing", "mean"), seeds_at_bound=("at_bound", "sum"), seeds=("seed", "nunique")).reset_index()
+    adv.to_csv(base / "advantage.csv", index=False)
+    ws.to_csv(base / "weber_summary.csv", index=False)
+
+    if pm not in set(w["model"]):
+        if not acfg.get("allow_missing_primary", False):
+            raise SystemExit(f"primary model {pm} has no results in {rel(base)}")
+        ph_runs = [acfg.get("photos_run", "photos")] + list(acfg.get("extra_photos_runs") or [])
+        ph = _read([ROOT / "results" / r for r in ph_runs], "core_photo_test")
+        M = compare_models(cfg, info, adv, gc, ph, pm)
+        if M is not None:
+            M.to_csv(base / "models.csv", index=False)
+        print(f"[aggregate] {rel(base)} saved (primary model {pm} absent; confirmatory H1-H3 skipped)")
+        return pd.DataFrame()
+
+    n_seeds = w.loc[w["model"] == pm, "seed"].nunique()
     trained = adv[adv["model"] == pm]
     layer = trained.loc[trained["is_primary"], "layer"].iloc[0]
     at = lambda d, item: d[(d["item"] == item) & d["is_primary"]].sort_values("seed").set_index("seed")
@@ -153,14 +177,15 @@ def aggregate(cfg: dict) -> pd.DataFrame:
         add("H2a", "supporting", "dots: decoding-depth difference, pretrained minus untrained > 0",
             one_sample((depth - du).dropna()))
     add("H2b", "confirmatory", "dots: slope of grouping advantage over layers > 0", one_sample(_slope(td, "adv_groups")))
-    ph_dir = ROOT / "results" / acfg.get("photos_run", "photos")
-    ph = _read([ph_dir], "core_photo_test")
+    ph_runs = [acfg.get("photos_run", "photos")] + list(acfg.get("extra_photos_runs") or [])
+    ph_dirs = [ROOT / "results" / r for r in ph_runs]
+    ph = _read(ph_dirs, "core_photo_test")
     if not ph.empty and (ph["model"] == pm).any():
         r = ph[ph["model"] == pm].iloc[0]
         add("H3", "confirmatory", f"photos, {r['layer']}: log(w_scattered / w_grouped) > 0, permutation test",
             dict(n=int(r["n_per_layout"]), estimate=r["advantage"], lo=np.nan, hi=np.nan, p=r["p_greater"], p_opposite=r["p_less"]))
     else:
-        print(f"[aggregate] no photo run in {rel(ph_dir)}: H3 left out")
+        print(f"[aggregate] no photo run in {rel(ph_dirs[0])}: H3 left out")
     if (trained["item"] == "clipart").any():
         ca = at(trained, "clipart")
         add("H3", "supporting", f"clip art, {layer}: log(w_random / w_groups) > 0", one_sample(ca["adv_groups"]))
@@ -197,7 +222,7 @@ def aggregate(cfg: dict) -> pd.DataFrame:
         choice_acc=("choice_acc", "mean"), decode_r=("decode_r", "mean"), b_size=("b_size", "mean"),
         b_spacing=("b_spacing", "mean"), seeds_at_bound=("at_bound", "sum"), seeds=("seed", "nunique")).reset_index()
     ws.to_csv(base / "weber_summary.csv", index=False)
-    pw = _annotate(_read([ph_dir], "core_weber"), cfg)
+    pw = _annotate(_read(ph_dirs, "core_weber"), cfg)
     two = [pm, pb]
     sel = lambda d: d[d["model"].isin(two)] if not d.empty else d
     figures(base, sel(w), sel(adv), sel(gc), sel(pw), info[pm]["label"])
@@ -392,7 +417,7 @@ def _models_md(M, cfg) -> list[str]:
     def cell(r, t, d=3):
         e = r.get(f"{t}_estimate")
         if e is None or not np.isfinite(e):
-            return ""
+            return "n/a"
         star = "*" if np.isfinite(r.get(f"{t}_p_holm", np.nan)) and r[f"{t}_p_holm"] < 0.05 else ""
         return f"{e:.{d}f}{star}"
 
@@ -400,17 +425,19 @@ def _models_md(M, cfg) -> list[str]:
             "H2a depth", "H2a w/o first", "photos (p)"]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for _, r in M.iterrows():
-        ci = f"[{r['dots_lo']:.3f}, {r['dots_hi']:.3f}]" if np.isfinite(r.get("dots_lo", np.nan)) else ""
-        ph = f"{r['photo_estimate']:.3f} ({r['photo_p']:.3f})" if np.isfinite(r.get("photo_estimate", np.nan)) else ""
+        ci = f"[{r['dots_lo']:.3f}, {r['dots_hi']:.3f}]" if np.isfinite(r.get("dots_lo", np.nan)) else "n/a"
+        ph = f"{r['photo_estimate']:.3f} ({r['photo_p']:.3f})" if np.isfinite(r.get("photo_estimate", np.nan)) else "not evaluated"
         name = f"**{r['label']}**" if r["primary"] else r["label"]
-        lines.append("| " + " | ".join([name, r["group"], r["layer"], cell(r, "dots"), ci, cell(r, "clipart"),
+        grp = "" if pd.isna(r.get("group")) else str(r["group"])
+        lay = "" if pd.isna(r.get("layer")) else str(r["layer"])
+        lines.append("| " + " | ".join([name, grp, lay, cell(r, "dots"), ci, cell(r, "clipart"),
                                           cell(r, "vs_untrained"), cell(r, "slope"), cell(r, "h2a"),
                                           cell(r, "h2a_nofirst"), ph]) + " |")
     return ["## Model comparison (exploratory)\n",
             "Grouping advantage log(w_random / w_groups) at each model's last readout layer, mean over seeds; > 0 means "
-            f"grouping helps.{human} `*` = p < 0.05 one-sided after Holm correction across the pretrained models, "
-            "separately for each column (untrained rows are references, not tested). Depth columns are in fractions "
-            "of the network (0 = first readout layer, 1 = last), so models with different numbers of layers line up. "
+            f"grouping helps.{human} `*` = p < 0.05 one-sided after Holm correction across the trained models evaluated on each test, "
+            "separately for each column (untrained rows are references, not tested; `n/a` / `not evaluated` = not tested on that stimulus set). "
+            "Depth columns are in fractions of the network (0 = first readout layer, 1 = last), so models with different numbers of layers line up. "
             "Photos: permutation p. The confirmatory tests above use the bold model only; full numbers in `models.csv`.\n",
             "\n".join(lines) + "\n"]
 
@@ -425,25 +452,34 @@ def model_figures(base, cfg, info, adv, M, pm) -> None:
     fd.mkdir(exist_ok=True)
     hr = cfg["analysis"].get("human_reference") or {}
     human = float(np.log(hr["w_random"] / hr["w_groups"])) if hr else None
-    series = ["#257de0", "#f47230", "#00b894"]  # categorical slots 1-3, in order
-    marks = ["o", "s", "^"]
+    series = ["#257de0", "#f47230", "#00b894", "#9b59b6", "#e11d48", "#0284c7", "#ca8a04", "#475569"]
+    marks = ["o", "s", "^", "D", "v", "P", "X", "*"]
+    dashes = ["-", "-", "-", "-", "--", "-.", ":", "-"]
     PRE, UNT = "#6a4ce2", "#9a9a9a"
 
-    # 1. dot plot: advantage at the last layer, pretrained vs its untrained baseline
+    # 1. dot plot: advantage at the last layer, trained vs its untrained baseline
     T = M[~M["untrained"]].reset_index(drop=True)
     items = [i for i in ("dots", "clipart") if f"{i}_estimate" in T]
-    fig, axes = plt.subplots(1, len(items), figsize=(4.6 * len(items), 0.42 * len(T) + 1.4), squeeze=False, sharey=True)
+    fig, axes = plt.subplots(1, len(items), figsize=(4.8 * len(items), 0.42 * len(T) + 1.5), squeeze=False, sharey=True)
     y = np.arange(len(T))[::-1]
     for ax, it in zip(axes[0], items):
+        labeled_unt, labeled_tr = False, False
         for yi, (_, r) in zip(y, T.iterrows()):
             b = info[r["model"]]["baseline"]
             ub = adv[(adv["model"] == b) & (adv["item"] == it) & adv["is_primary"]]["adv_groups"] if b else pd.Series(dtype=float)
             if len(ub):
                 m, e = ub.mean(), stats.sem(ub) * stats.t.ppf(0.975, max(len(ub) - 1, 1))
                 ax.errorbar(m, yi - 0.18, xerr=e, fmt="s", ms=5, mfc="white", mec=UNT, color=UNT, elinewidth=1.2,
-                            label="untrained, same architecture" if yi == y[0] else None)
-            ax.errorbar(r[f"{it}_estimate"], yi + 0.08, xerr=[[r[f"{it}_estimate"] - r[f"{it}_lo"]], [r[f"{it}_hi"] - r[f"{it}_estimate"]]],
-                        fmt="o", ms=6, color=PRE, elinewidth=1.4, label="pretrained" if yi == y[0] else None)
+                            label="untrained, same architecture" if not labeled_unt else None)
+                labeled_unt = True
+            est = r.get(f"{it}_estimate", np.nan)
+            if np.isfinite(est):
+                ax.errorbar(est, yi + 0.08, xerr=[[est - r[f"{it}_lo"]], [r[f"{it}_hi"] - est]],
+                            fmt="o", ms=6, color=PRE, elinewidth=1.4,
+                            label="trained" if not labeled_tr else None)
+                labeled_tr = True
+            else:
+                ax.text(0.02, yi + 0.08, "not evaluated", fontsize=6.5, color=MUTED, va="center", ha="left")
         ax.axvline(0, color=MUTED, lw=1)
         if human is not None:
             ax.axvline(human, color=INK, lw=1, ls=":")
@@ -469,15 +505,18 @@ def model_figures(base, cfg, info, adv, M, pm) -> None:
     if not groups:
         return
     d = adv[adv["item"] == "dots"]
-    fig, axes = plt.subplots(1, len(groups), figsize=(3.6 * len(groups), 3.3), squeeze=False, sharey=True)
+    fig, axes = plt.subplots(1, len(groups), figsize=(4.0 * len(groups), 3.6), squeeze=False, sharey=True)
     for ax, g in zip(axes[0], groups):
         ref = d[d["model"] == pm].groupby("depth")["adv_groups"].mean()
         ax.plot(ref.index, ref.values, color=INK, lw=1.4, ls="--", label=info[pm]["label"])
-        members = [k for k in T["model"] if info[k]["group"] == g and k != pm][:3]
-        for k, c, mk in zip(members, series, marks):
+        members = [k for k in T["model"] if info[k]["group"] == g and k != pm]
+        for idx_m, k in enumerate(members):
+            c = series[idx_m % len(series)]
+            mk = marks[idx_m % len(marks)]
+            ls = dashes[idx_m % len(dashes)]
             dm = d[d["model"] == k]
             m, e = _ci(dm, "depth", "adv_groups")
-            ax.errorbar(m.index, m, yerr=e, color=c, marker=mk, ms=5, lw=2, elinewidth=1, capsize=0, label=info[k]["label"])
+            ax.errorbar(m.index, m, yerr=e, color=c, marker=mk, ms=4.5, lw=1.8, ls=ls, elinewidth=1, capsize=0, label=info[k]["label"])
         ax.axhline(0, color=MUTED, lw=1)
         ax.set_xticks([0, 0.5, 1], ["first", "middle", "last"], fontsize=8, color=MUTED)
         ax.tick_params(axis="y", labelsize=8, colors=MUTED)
@@ -488,8 +527,49 @@ def model_figures(base, cfg, info, adv, M, pm) -> None:
         ax.spines["bottom"].set_color("#bbbbbb")
         ax.set_title(g, fontsize=10, color=INK, loc="left")
         ax.set_xlabel("readout layer (relative depth)", fontsize=8, color=INK)
-        ax.legend(fontsize=7, frameon=False)
+        ax.legend(fontsize=6.5, frameon=False, loc="best")
     axes[0][0].set_ylabel("dots: log(w random / w groups)", fontsize=8, color=INK)
     fig.tight_layout()
     fig.savefig(fd / "advantage_by_depth_models.png", dpi=200)
     plt.close(fig)
+
+
+def ensure_models_archive_unpacked(runs=("models", "models_photos")) -> None:
+    import tarfile
+
+    archive = ROOT / "results_light.tgz"
+    missing = [r for r in runs if not (ROOT / "results" / r).exists()]
+    if not missing or not archive.exists():
+        return
+    prefixes = tuple(f"results/{r}/" for r in missing)
+    with tarfile.open(archive, "r:gz") as tf:
+        members = [m for m in tf.getmembers() if m.name.startswith(prefixes) and ".." not in m.name and not m.name.startswith("/")]
+        tf.extractall(ROOT, members=members)
+
+
+def publish_model_comparison(src_dir, docs_dir=None, min_seeds: int = 3, force: bool = False):
+    import shutil
+    from pathlib import Path
+
+    src = Path(src_dir)
+    docs = Path(docs_dir) if docs_dir is not None else ROOT / "docs"
+    models_csv = src / "models.csv"
+    if not models_csv.exists():
+        raise FileNotFoundError(f"Missing {models_csv}; run combine-models first")
+    M = pd.read_csv(models_csv)
+    if not force and (M["seeds"].min() < min_seeds or len(M) < 2):
+        raise ValueError(f"Refusing to publish partial results (min seeds={M['seeds'].min()} < {min_seeds}); pass force=True to override")
+
+    comp_dir = docs / "model_comparison_results"
+    fig_dst = docs / "figures"
+    comp_dir.mkdir(parents=True, exist_ok=True)
+    fig_dst.mkdir(parents=True, exist_ok=True)
+    for fname in ("models.csv", "hypotheses.csv", "weber_summary.csv", "advantage.csv", "summary.md"):
+        p = src / fname
+        if p.exists():
+            shutil.copy2(p, comp_dir / fname)
+    for fname in ("model_comparison.png", "advantage_by_depth_models.png"):
+        p = src / "figures" / fname
+        if p.exists():
+            shutil.copy2(p, fig_dst / fname)
+    return comp_dir

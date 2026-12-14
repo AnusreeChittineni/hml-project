@@ -761,8 +761,33 @@ python -m numsense prefetch -c configs/developmental.yaml   # once on login node
 bash pace/submit_developmental.sh
 ```
 
-Unit and integration tests (`tests/test_developmental.py`, `tests/test_generalization.py`):
+Unit and integration tests (`tests/test_developmental.py`, `tests/test_generalization.py`, `tests/test_models_numerosity.py`):
 
 ```bash
 .venv/Scripts/python -m pytest -q
+```
+
+### 13.8 Standardized integration into the Section 5–6 model comparison
+
+The developmental experiment (`docs/developmental_results/`) evaluates models separately on ID (`1-16`) and unseen OOD (`18-30`) dot arrays with group sizes `2-5`, whereas the Section 5–6 model comparison (`configs/models.yaml`) evaluates all networks on `1-30` (`dots`, `clipart`, group sizes `2-6`). Because those count ranges and decoders differ (fitting a `1-30` ridge decoder is full-range readout, **not** strict OOD generalization), the already-trained epoch-30 checkpoints (`data/models/developmental/seed<k>/{mixed,random_only}/epoch_30.pt`) are evaluated through the exact `models.yaml` pipeline before combining them with the existing 17-network results.
+
+* **Model registration & validation:** `resnet50_num_mixed` (`ResNet-50 Numerosity (mixed)`) and `resnet50_num_random` (`ResNet-50 Numerosity (random-only)`) in `numsense/models/registry.py` reconstruct `resnet50(weights=None)` with the single-output regression head, load `epoch_30.pt` strictly, verify `arch`, `pretrained=False`, `weights_init=random`, `seed`, `regime`, `epoch`, and SHA-256 `ckpt_hash`, and include `ckpt_hash` in feature-cache signatures (`numsense/models/extract.py`).
+* **Configurations:**
+  * `configs/models_numerosity.yaml`: identical stimulus/CV/Weber/layer settings to `configs/models.yaml`, reusing `data/stimuli/models/seed<k>/` read-only when present (or generating deterministic matched stimuli under `data/stimuli/models_numerosity/seed<k>/` while verifying zero overlap with `data/stimuli/developmental/`).
+  * `configs/smoke_models_numerosity.yaml`: single-seed (`seed=0`) verification config for PACE smoke testing.
+  * `configs/models_numerosity_photos.yaml`: optional PixMo-Count photo evaluation matching `configs/models_photos.yaml`; if not run, photos remain marked `not evaluated` (never zero-filled).
+  * `configs/models_combined.yaml`: merges `results/models/` (unpacked automatically from `results_light.tgz` if needed) with `results/models_numerosity/` into `results/models_numerosity/combined/`, preserving confirmatory `H1-H3` tests on `resnet50`, recalculating exploratory Holm corrections across all evaluated trained models, and generating updated `model_comparison.png` and `advantage_by_depth_models.png` across all models in `ResNet-50, training`.
+* **Result locations:**
+  * Raw per-seed evaluation outputs: `results/models_numerosity/seed<k>/`
+  * Combined tables & figures: `results/models_numerosity/combined/`
+  * Published tables & figures (only after full multi-seed PACE evaluation via `publish-models`): `docs/model_comparison_results/` and `docs/figures/{model_comparison,advantage_by_depth_models}.png`
+
+**PACE execution commands (`ice-gpu` A100):**
+
+```bash
+git pull origin feat/developmental-ood-training
+bash pace/models_numerosity_preflight.sh                  # verify all 20 checkpoints & stimuli
+sbatch pace/models_numerosity_smoke.sbatch                # 1-seed smoke check (seed 0)
+bash pace/submit_models_numerosity.sh                     # prep -> 20-task array (0-19) -> combine & publish
+bash pace/export_models_numerosity.sh                     # lightweight tgz without checkpoints/feature caches
 ```
