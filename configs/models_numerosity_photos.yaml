@@ -1,0 +1,17 @@
+run_name: models_numerosity_photos
+seed: 0
+image_size: 224
+numbers: [4, 5, 6, 7, 8, 9]
+stimuli: {items: [], sets: [], symbols: [], scenes: {types: []}}
+
+datasets:
+  pixmo_count: {enabled: true, split: train, layouts: true, counts: [4, 5, 6, 7, 8, 9],
+                per_layout: 120, grouped_min: 1.5}
+
+models:
+  - {name: resnet50_num_mixed, label: "ResNet-50 Numerosity (mixed)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: &res [conv1, layer1, layer2, layer3, layer4, avgpool], pool: 2, ckpt_run: developmental, regime: mixed, epoch: 30, ckpt_seed: 0}
+  - {name: resnet50_num_random, label: "ResNet-50 Numerosity (random-only)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2, ckpt_run: developmental, regime: random_only, epoch: 30, ckpt_seed: 0}
+
+extract: {batch_size: 64, device: auto, dtype: float32, num_workers: 4}
+
+analysis: {suite: core, primary_model: resnet50, primary_layer: avgpool, allow_missing_primary: true, folds: 5, repeats: 10, max_ratio: 1.5, permutations: 1000}

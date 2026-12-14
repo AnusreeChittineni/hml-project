@@ -44,6 +44,28 @@ SPECS = {
     "resnet18_count": dict(kind="tv_ckpt", base="resnet18", family="CNN-count", norm=IMAGENET,
                            ckpt="data/models/resnet18_count.pt",
                            layers=["layer1", "layer2", "layer3", "layer4", "fc"]),
+    "resnet50_num_mixed": dict(
+        kind="scratch_ckpt",
+        base="resnet50",
+        family="CNN-num",
+        norm=IMAGENET,
+        regime="mixed",
+        ckpt_run="developmental",
+        default_epoch=30,
+        ckpt_template="data/models/{ckpt_run}/seed{seed}/{regime}/epoch_{epoch}.pt",
+        layers=["conv1", "layer1", "layer2", "layer3", "layer4", "avgpool"],
+    ),
+    "resnet50_num_random": dict(
+        kind="scratch_ckpt",
+        base="resnet50",
+        family="CNN-num",
+        norm=IMAGENET,
+        regime="random_only",
+        ckpt_run="developmental",
+        default_epoch=30,
+        ckpt_template="data/models/{ckpt_run}/seed{seed}/{regime}/epoch_{epoch}.pt",
+        layers=["conv1", "layer1", "layer2", "layer3", "layer4", "avgpool"],
+    ),
     # ---- ViTs
     "vit_b_16": dict(kind="tv", family="ViT", norm=IMAGENET,
                      layers=[f"encoder.layers.encoder_layer_{i}" for i in (0, 3, 6, 9, 11)] + ["heads"]),
@@ -63,6 +85,74 @@ SPECS = {
 
 def model_key(m: dict) -> str:
     return m["name"] + ("__untrained" if m.get("untrained") else "")
+
+
+def resolve_scratch_ckpt(m: dict, seed: int):
+    from ..config import resolve
+
+    spec = SPECS[m["name"]]
+    ckpt_run = m.get("ckpt_run", spec.get("ckpt_run", "developmental"))
+    regime = m.get("regime", spec["regime"])
+    epoch = int(m.get("epoch", spec.get("default_epoch", 30)))
+    ckpt_seed = int(m.get("ckpt_seed", seed))
+    tmpl = m.get("ckpt") or m.get("ckpt_template") or spec["ckpt_template"]
+    rel_or_abs = tmpl.format(ckpt_run=ckpt_run, seed=ckpt_seed, regime=regime, epoch=epoch)
+    return resolve(rel_or_abs)
+
+
+def load_validated_scratch_model(ckpt_path, expected_regime: str | None = None,
+                                 expected_epoch: int | None = None,
+                                 expected_seed: int | None = None):
+    import numpy as np
+    import torchvision.models as tvm
+
+    from ..config import resolve
+    from .train_scratch import compute_state_dict_hash
+
+    p = resolve(str(ckpt_path))
+    if not p.exists():
+        raise FileNotFoundError(f"Missing developmental checkpoint: {p}")
+    ck = torch.load(p, map_location="cpu", weights_only=False)
+    if not isinstance(ck, dict) or "model_state_dict" not in ck:
+        raise ValueError(f"Invalid checkpoint payload in {p}")
+    if ck.get("arch") != "resnet50":
+        raise ValueError(f"Incompatible architecture in {p}: expected resnet50, got {ck.get('arch')}")
+    if ck.get("pretrained") is not False or ck.get("weights_init") != "random":
+        raise ValueError(f"Checkpoint {p} is not a from-scratch initialization (pretrained={ck.get('pretrained')}, weights_init={ck.get('weights_init')})")
+    if expected_regime is not None and ck.get("regime") != expected_regime:
+        raise ValueError(f"Checkpoint regime mismatch in {p}: expected {expected_regime}, got {ck.get('regime')}")
+    if expected_epoch is not None and int(ck.get("epoch", -1)) != int(expected_epoch):
+        raise ValueError(f"Checkpoint epoch mismatch in {p}: expected {expected_epoch}, got {ck.get('epoch')}")
+    if expected_seed is not None and int(ck.get("seed", -1)) != int(expected_seed):
+        raise ValueError(f"Checkpoint seed mismatch in {p}: expected {expected_seed}, got {ck.get('seed')}")
+    if "norm_mean" in ck and not np.allclose(ck["norm_mean"], IMAGENET[0], atol=1e-5):
+        raise ValueError(f"Normalization mean mismatch in {p}: {ck['norm_mean']}")
+    if "norm_std" in ck and not np.allclose(ck["norm_std"], IMAGENET[1], atol=1e-5):
+        raise ValueError(f"Normalization std mismatch in {p}: {ck['norm_std']}")
+    actual_hash = compute_state_dict_hash(ck["model_state_dict"])
+    if ck.get("ckpt_hash") and ck["ckpt_hash"] != actual_hash:
+        raise ValueError(f"Checkpoint hash mismatch in {p}: expected {ck['ckpt_hash']}, got {actual_hash}")
+    net = tvm.resnet50(weights=None)
+    net.fc = nn.Linear(net.fc.in_features, 1)
+    net.load_state_dict(ck["model_state_dict"], strict=True)
+    net.eval()
+    return net, ck, actual_hash
+
+
+def checkpoint_hash_for_model(ckpt_path) -> str:
+    from ..config import resolve
+    from .train_scratch import compute_state_dict_hash
+
+    p = resolve(str(ckpt_path))
+    if not p.exists():
+        raise FileNotFoundError(f"Missing developmental checkpoint: {p}")
+    ck = torch.load(p, map_location="cpu", weights_only=False)
+    if not isinstance(ck, dict) or "model_state_dict" not in ck:
+        raise ValueError(f"Invalid checkpoint payload in {p}")
+    actual_hash = compute_state_dict_hash(ck["model_state_dict"])
+    if ck.get("ckpt_hash") and ck["ckpt_hash"] != actual_hash:
+        raise ValueError(f"Checkpoint hash mismatch in {p}: expected {ck['ckpt_hash']}, got {actual_hash}")
+    return actual_hash
 
 
 def _pool(t: torch.Tensor, grid: int = 1) -> torch.Tensor:
@@ -86,7 +176,9 @@ class Encoder(nn.Module):
     """Uniform wrapper: forward(x) -> dict layer -> (B, D) tensor."""
 
     def __init__(self, name: str, untrained: bool = False, seed: int = 0, ckpt: str | None = None,
-                 layers: list[str] | None = None, pool: int = 1):
+                 layers: list[str] | None = None, pool: int = 1,
+                 expected_regime: str | None = None, expected_epoch: int | None = None,
+                 expected_seed: int | None = None):
         super().__init__()
         if name not in SPECS:
             raise KeyError(f"unknown model {name}; available: {sorted(SPECS)}")
@@ -94,9 +186,10 @@ class Encoder(nn.Module):
         self.family = self.spec["family"]
         self.pool = int(pool)
         self.mean, self.std = self.spec["norm"]
+        self.ckpt_hash = None
         torch.manual_seed(seed)
         kind = self.spec["kind"]
-        if kind in ("tv", "tv_ckpt", "tv_url", "openclip"):
+        if kind in ("tv", "tv_ckpt", "tv_url", "openclip", "scratch_ckpt"):
             import torchvision.models as tvm
 
             if kind == "tv":
@@ -116,6 +209,15 @@ class Encoder(nn.Module):
                 full = open_clip.create_model(self.spec["arch"], pretrained=None if untrained else self.spec["pretrained"])
                 self.net = full.visual
                 del full
+            elif kind == "scratch_ckpt":
+                if untrained:
+                    raise ValueError(f"{name}: scratch_ckpt requires a trained checkpoint; use resnet50 untrained=True as baseline")
+                ckpt_p = ckpt or resolve_scratch_ckpt({"name": name}, seed)
+                reg = expected_regime if expected_regime is not None else self.spec.get("regime")
+                ep = expected_epoch if expected_epoch is not None else self.spec.get("default_epoch")
+                es = expected_seed if expected_seed is not None else seed
+                self.net, ck_meta, self.ckpt_hash = load_validated_scratch_model(ckpt_p, reg, ep, es)
+                self.ckpt_meta = ck_meta
             else:
                 from ..config import resolve
 
@@ -153,7 +255,7 @@ class Encoder(nn.Module):
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
         kind = self.spec["kind"]
-        if kind in ("tv", "tv_ckpt", "tv_url", "openclip"):
+        if kind in ("tv", "tv_ckpt", "tv_url", "openclip", "scratch_ckpt"):
             self._buf = {}
             self.net(x)
             return {ln: self._buf[ln] for ln in self.layers}

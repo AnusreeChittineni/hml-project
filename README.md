@@ -16,6 +16,7 @@ Code, design, tests and results for the HML project, all in this file.
 10. [Outputs and code layout](#10-outputs-and-code-layout)
 11. [Unit tests](#11-unit-tests)
 12. [Extensions (earlier, broader proposal)](#12-extensions-earlier-broader-proposal)
+13. [Developmental training, representation emergence, and OOD generalization](#13-developmental-training-representation-emergence-and-ood-generalization)
 
 ---
 
@@ -158,20 +159,27 @@ Photos go through steps 1-3 once (no seeds); step 3 also runs the permutation te
 ## 5. Model comparison (exploratory)
 
 ResNet-50 says ImageNet training produces the advantage, late in the network. To ask which part of
-training does it, the same design runs on 11 networks (`configs/models.yaml`):
+training does it, the same design runs across 11 pretrained networks (`configs/models.yaml`) plus 2
+from-scratch numerosity-trained ResNet-50 conditions (`configs/models_numerosity.yaml`, combined via
+`configs/models_combined.yaml`):
 
 | group | models | question |
 |---|---|---|
-| ResNet-50, training | ImageNet labels (primary), DINO (self-supervised, no labels), CLIP (image-caption pairs), Stylized-ImageNet (shape-biased) | labels, language, or shape bias? |
+| ResNet-50, training | ImageNet labels (primary), DINO (self-supervised, no labels), CLIP (image-caption pairs), Stylized-ImageNet (shape-biased), Numerosity (mixed), Numerosity (random-only) | labels, language, shape bias, or direct numerosity training? |
 | ResNet depth | ResNet-18, ResNet-101 | does depth help? |
 | Classic CNNs | AlexNet, VGG-19 | the networks of earlier number-sense work |
 | Transformers | ViT-B/16, DINOv2 ViT-B/14, CLIP ViT-B/16 | does global attention change when it appears? |
 
 * The confirmatory tests stay on ResNet-50 alone. Every other model is exploratory.
 * Each architecture has an untrained baseline (ResNet-18/50/101, AlexNet, VGG-19, ViT-B/16): 17
-  networks in all. DINO, CLIP and Stylized ResNet-50 share the untrained ResNet-50; DINOv2 and CLIP ViT
-  share the untrained ViT-B/16. CLIP's ResNet-50 has a slightly different stem and attention pooling, so
-  its baseline is approximate.
+  networks in `configs/models.yaml` plus the 2 numerosity-trained ResNet-50 models (19 networks in all).
+  DINO, CLIP, Stylized, Numerosity (mixed), and Numerosity (random-only) ResNet-50 share the untrained
+  ResNet-50 baseline; DINOv2 and CLIP ViT share the untrained ViT-B/16. CLIP's ResNet-50 has a slightly
+  different stem and attention pooling, so its baseline is approximate.
+* Numerosity (mixed) and Numerosity (random-only) were trained from scratch on counts 1–16 for 30 epochs
+  using `configs/developmental.yaml`, then evaluated unmodified (epoch-30 checkpoints, no retraining)
+  through the exact `configs/models.yaml` `1–30` dots and clip art protocol. Real photos (`models_photos`)
+  were not evaluated for these two models and are marked `not evaluated`.
 * Six readouts per model, from the first stage to the final pooled vector; H1 is tested at the last
   (AlexNet: conv1-5 and fc7; VGG-19: the 5 pooling stages and fc7; ViTs: patch embedding, blocks 3, 6,
   9, 12 and the final pooled vector). Models differ in depth, so layer effects are compared on
@@ -179,12 +187,14 @@ training does it, the same design runs on 11 networks (`configs/models.yaml`):
 * Transformer blocks are read as the CLS token plus the patch tokens averaged to a 2x2 grid, matching the
   2x2 layout kept from the CNN feature maps.
 * Weights: torchvision (ResNets, AlexNet, VGG, ViT), the authors' releases (DINO ResNet-50, Stylized
-  ResNet-50), open_clip (CLIP ResNet-50) and Hugging Face (DINOv2, CLIP ViT).
+  ResNet-50), open_clip (CLIP ResNet-50), Hugging Face (DINOv2, CLIP ViT), and our developmental
+  epoch-30 checkpoints (`data/models/developmental/`).
 
 ### Every column of `models.csv`
 
-One row per network. Each test has `_estimate`, `_lo`, `_hi` (95% CI), `_p` and, for pretrained models,
-`_p_holm` (Holm across the 11 pretrained models). Untrained rows are references and are not tested.
+One row per network. Each test has `_estimate`, `_lo`, `_hi` (95% CI), `_p` and, for trained models,
+`_p_holm` (Holm across the evaluated trained models—13 models on dots/clipart/depth/vs-untrained, 11 on
+photos). Untrained rows are references and are not tested.
 
 | prefix | test (one-sided, > 0) |
 |---|---|
@@ -200,8 +210,11 @@ In `summary.md` the same table marks Holm p < 0.05 with `*`.
 
 ## 6. Results
 
-Full numbers: `results/core/summary.md` and `results/models/summary.md` (10 seeds, 366 photos per
-layout, 1000 permutations). Figures here are copies in `docs/figures/`.
+Full numbers: `results/core/summary.md`, `results/models/summary.md`, and the combined 19-network tables in
+[docs/model_comparison_results/summary.md](docs/model_comparison_results/summary.md) (`models.csv`, 10 seeds,
+366 photos per layout, 1000 permutations). Separate developmental (1–16) and OOD generalization (18–30)
+results live in [docs/developmental_results/summary.md](docs/developmental_results/summary.md). Figures here
+are in `docs/figures/`.
 
 ### Confirmatory (ResNet-50)
 
@@ -233,49 +246,67 @@ layout, 1000 permutations). Figures here are copies in `docs/figures/`.
 
 ### Model comparison (exploratory)
 
-Dots advantage at each model's last layer (people: 0.176; `*` = Holm p < 0.05 across the 11 pretrained
-models):
+Dots advantage at each model's last layer (people: 0.176; `*` = Holm p < 0.05 across the 13 trained
+models evaluated on dots/clipart/depth, and 11 pretrained models evaluated on photos;
+[docs/model_comparison_results/models.csv](docs/model_comparison_results/models.csv)):
 
 | model | dots | vs untrained | rise over layers | clip art | photos (p) |
 |---|---|---|---|---|---|
-| **ResNet-50, ImageNet labels** | **0.112*** | 0.378* | 0.159* | −0.084 | −0.41 (0.91) |
-| ResNet-50 CLIP (captions) | 0.040 | 0.306* | −0.017 | −0.165 | −0.62 (0.96) |
-| VGG-19 | 0.040 | 0.404* | 0.089 | −0.137 | −0.14 (0.66) |
-| ResNet-18 | 0.019 | 0.281* | −0.014 | −0.233 | −0.50 (0.85) |
-| ResNet-101 | −0.014 | 0.353* | 0.008 | −0.150 | −0.29 (0.82) |
-| AlexNet | −0.115 | 0.330* | 0.040 | −0.185 | −0.22 (0.72) |
-| CLIP ViT-B/16 (captions) | −0.125 | 0.011 | 0.355* | −0.150 | −0.47 (0.93) |
-| ResNet-50 DINO (no labels) | −0.150 | 0.116* | −0.170 | −0.232 | −0.55 (0.99) |
-| ResNet-50 Stylized-ImageNet | −0.151 | 0.115* | −0.123 | −0.112 | −0.75 (0.96) |
-| ViT-B/16 (ImageNet labels) | −0.320 | −0.184 | −0.260 | −0.187 | −0.56 (0.91) |
-| DINOv2 ViT-B/14 (no labels) | −0.341 | −0.205 | −0.369 | −0.189 | −0.25 (0.70) |
+| **ResNet-50, ImageNet labels** | **0.112*** | 0.378* | 0.159* | −0.084 | −0.414 (0.911) |
+| ResNet-50 CLIP (captions) | 0.040 | 0.306* | −0.017 | −0.165 | −0.616 (0.956) |
+| VGG-19 | 0.040 | 0.404* | 0.089 | −0.137 | −0.135 (0.664) |
+| ResNet-18 | 0.019 | 0.281* | −0.014 | −0.233 | −0.498 (0.851) |
+| ResNet-101 | −0.014 | 0.353* | 0.008 | −0.150 | −0.288 (0.823) |
+| AlexNet | −0.115 | 0.330* | 0.040 | −0.185 | −0.215 (0.715) |
+| CLIP ViT-B/16 (captions) | −0.125 | 0.011 | 0.355* | −0.150 | −0.473 (0.934) |
+| ResNet-50 DINO (no labels) | −0.150 | 0.116 | −0.170 | −0.232 | −0.552 (0.991) |
+| ResNet-50 Stylized-ImageNet | −0.151 | 0.115* | −0.123 | −0.112 | −0.746 (0.959) |
+| ViT-B/16 (ImageNet labels) | −0.320 | −0.184 | −0.260 | −0.187 | −0.556 (0.906) |
+| DINOv2 ViT-B/14 (no labels) | −0.341 | −0.205 | −0.369 | −0.189 | −0.249 (0.703) |
+| ResNet-50 Numerosity (mixed) | −0.462 | −0.196 | −0.421 | −0.125 | not evaluated |
+| ResNet-50 Numerosity (random-only) | −0.547 | −0.281 | −0.586 | −0.101 | not evaluated |
 | *untrained CNNs* | −0.26 to −0.45 | | | | |
 | *untrained ViT-B/16* | −0.136 | | | | |
 
 1. **Only label-supervised ResNet-50 shows a reliable advantage.** CLIP ResNet-50 and VGG-19 are slightly
-   positive but not significant after correction; the rest are at or below 0.
-2. **Training helps every CNN, mostly by removing a penalty.** Every untrained CNN is hurt by grouping
-   (−0.26 to −0.45); training raises all 8 CNNs by 0.12-0.40, but only ResNet-50 ends clearly above 0.
-3. **The training objective matters.** On the same architecture: labels +0.11, captions +0.04, no labels
-   (DINO) −0.15, shape bias (Stylized-ImageNet) −0.15. A shape-biased network does not group more.
+   positive but not significant after correction; the rest—including both numerosity-trained ResNet-50
+   conditions—are at or below 0.
+2. **ImageNet training helps every CNN, whereas direct numerosity training does not produce a grouping advantage.**
+   Every untrained CNN is hurt by grouping (−0.26 to −0.45); ImageNet/CLIP/DINO/SIN training raises all 8
+   CNNs by 0.12–0.40, though only ImageNet-labeled ResNet-50 ends clearly above 0. In contrast, training
+   ResNet-50 from scratch on dot numerosity substantially sharpened dot discrimination precision across every
+   arrangement at `avgpool` (random *w* 0.032 mixed / 0.034 random-only, grid *w* 0.039 / 0.042, grouped *w*
+   0.051 / 0.059, vs. 0.081–0.106 untrained and 0.108–0.122 ImageNet, `decode_r` >= 0.993), but improved random
+   arrays even more than grouped arrays, leaving the grouping advantage negative (−0.462 mixed, −0.547
+   random-only) and decreasing across layers (slope −0.421, −0.586).
+3. **The training objective matters.** On the same ResNet-50 architecture: ImageNet labels +0.112*,
+   captions +0.040, no labels (DINO) −0.150, shape bias (Stylized-ImageNet) −0.151, from-scratch
+   numerosity regression −0.462 (mixed) and −0.547 (random-only). Note that under the expanded 13-model
+   Holm correction, DINO's `vs_untrained` difference (+0.116, raw *p* = 0.0086) has Holm *p* = 0.052
+   (compared to 0.035 in the original 11-model subset).
 4. **Transformers go the other way.** Pretrained ViT and DINOv2 are worse than the untrained ViT. CLIP ViT
    starts very negative at the patch embedding and climbs steadily, but ends below 0.
-5. **CNNs share one depth profile.** Near 0 at the first layer, a dip mid-network, a recovery late; only
-   ResNet-50 recovers above 0.
-6. **The H2a depth effect is positive in all 17 networks** (0.004-0.07 of network depth), and the
-   untrained ones show values as large as the trained ones (0.03-0.07). It is architectural.
-7. **No network shows it for clip art or photos.**
+5. **CNNs share one depth profile for natural-image models, while numerosity-trained ResNet-50 diverges late.**
+   ImageNet-style CNNs sit near 0 at the first layer, dip mid-network, and recover late (only ImageNet
+   ResNet-50 recovers above 0); numerosity-trained ResNet-50 models decline steadily from `conv1` toward
+   `avgpool` on this metric because random-array precision outpaces grouped-array precision in late layers.
+6. **The H2a depth effect is positive in all 19 networks** (0.004–0.070 of network depth), and the
+   untrained ones show values as large as the trained ones (0.031–0.068). It is architectural.
+7. **No network shows a grouping advantage for clip art or photos.** Numerosity-trained models also improve
+   clip art precision (*w* 0.155–0.213 vs. 0.274–0.333 untrained) without yielding a grouping advantage
+   (−0.125 mixed, −0.101 random-only).
 
-![Model comparison](docs/figures/model_comparison.png)
-![Advantage over relative depth by model group](docs/figures/advantage_by_depth_models.png)
+![Model comparison across 13 trained models and untrained baselines (dots and clip art, last layer)](docs/figures/model_comparison.png)
+![Grouping advantage over relative depth across all model groups including numerosity-trained ResNet-50](docs/figures/advantage_by_depth_models.png)
 
 **In one paragraph.** A frozen, ImageNet-supervised ResNet-50 shows a groupitizing advantage for dot
 arrays, about two-thirds of the human effect, emerging only in late layers and absent before training.
-Across 11 networks, untrained CNNs are hurt by grouping; training removes most of that penalty, but only
-label-supervised ResNet-50 ends with a reliable benefit, and self-supervised, shape-biased and
-transformer models do not show it. No network shows it for clip art or natural photos. Group count is
-decoded deeper than total count in every network, trained or not, so that reflects architecture rather
-than learning.
+Across 13 trained networks, ImageNet/caption/self-supervised training reduces the grouping penalty seen in
+untrained CNNs (with only label-supervised ResNet-50 ending reliably positive), whereas training ResNet-50
+from scratch directly on dot numerosity (1–16) sharply improves overall dot precision without producing a
+human-like grouping advantage on either dots (−0.462 mixed, −0.547 random-only) or clip art (−0.125, −0.101).
+No network shows a grouping advantage for clip art or natural photos, and group count decodes deeper than
+total count across all 19 networks regardless of training.
 
 ## 7. Limits
 
@@ -454,6 +485,8 @@ Start with `results/core/summary.md` and `results/models/summary.md`.
 | `results/<run>/weber_summary.csv` | mean *w* per model, item, layer, arrangement |
 | `results/<run>/advantage.csv` | log(w_random / w_structured) per seed, model, layer |
 | `results/models/models.csv` | one row per network, every test (section 5) |
+| `docs/model_comparison_results/` | published 19-network combined tables (`models.csv`, `summary.md`, `weber_summary.csv`, `hypotheses.csv`, `advantage.csv`) |
+| `docs/developmental_results/` | published 10-seed developmental (`1–16`) & OOD (`18–30`) tables, tidy CSV, and figures |
 | `seed<k>/core_weber*.csv` | per seed and layer: `weber_w`, `weber_w_raw`, `choice_acc`, `decode_r`, `b_size`, `b_spacing`, `at_bound` |
 | `seed<k>/core_groupcount*.csv` | `r_group_count`, `r_total` (partial correlations) |
 | `results/photos/core_photo_test*.csv` | photo permutation test: `advantage`, `p_greater`, null 2.5-97.5% |
@@ -476,7 +509,7 @@ docs/figures/ copies of the result figures shown in section 6
 ## 11. Unit tests
 
 ```bash
-.venv/Scripts/python -m pytest -q          # 51 tests, under a minute
+.venv/Scripts/python -m pytest -q          # 66 tests, under a minute
 ```
 
 These check the code, not the hypotheses: each feeds in a case with a known answer.
@@ -642,3 +675,151 @@ activations vary mostly along one axis that happens to correlate with *n* makes 
   stimulus files can be used for a short online human task (same counts, 700 ms exposure).
 * CPU-only runs are slow (hours). The VLM prompting step is optional, runs on a subset, and is
   much faster on a GPU.
+
+---
+
+## 13. Developmental training, representation emergence, and OOD generalization
+
+This extension (`configs/developmental.yaml`, `configs/smoke_developmental.yaml`) addresses three gaps left by the frozen ImageNet baseline experiments:
+
+1. **Training from scratch** (`numsense/models/train_scratch.py`): trains randomly initialized ResNet-50 (`weights=None`) on numerosity estimation over smaller counts (`1-16`).
+2. **Developmental representation tracking** (`numsense/models/extract_dev.py`, `numsense/analysis/developmental.py`): tracks total numerosity, group count, group size, and the grouping advantage across training epochs (`0..final`) and network layers (`conv1..avgpool`).
+3. **Out-of-distribution generalization** (`numsense/analysis/generalization.py`): evaluates both behavioral regression-head extrapolation and frozen ID-fitted representational decoder extrapolation to unseen larger counts (`18-30`).
+
+### 13.1 Research motivation and hypotheses
+
+Evaluating only a frozen ImageNet-pretrained ResNet-50 against an untrained network shows that ImageNet training induces a late-layer grouping advantage, but it cannot reveal *when* during numerosity learning total number, group count, group size, and grouping precision emerge, nor whether exposure to grouped arrays is necessary or whether learned representations extrapolate beyond the training range.
+
+| Hypothesis | Role | Operational test |
+|---|---|---|
+| **D1** | Primary | Total numerosity decodability (`id_total_r` at `avgpool`) increases from Epoch 0 to final epoch in `scratch_mixed` |
+| **D2** | Primary | Group-count partial correlation (`r_group_count_partial_total` at `avgpool`) increases from Epoch 0 to final epoch in `scratch_mixed` |
+| **D3** | Primary | Grouping advantage (`adv_groups = log(w_random / w_groups)` at `avgpool`) increases from Epoch 0 to final epoch in `scratch_mixed` |
+| **D4** | Primary | Grouping advantage rises across network layers (`slope > 0`) at the final epoch of `scratch_mixed` |
+| **D5** | Primary | `scratch_mixed` and `scratch_random` differ in final `avgpool` grouping advantage (paired two-sided comparison) |
+| **D6** | Primary | Behavioral OOD MAE (`18-30`, matched counts) beats the constant training-set mean baseline |
+| **D7** | Primary | Representational OOD grouping advantage (`avgpool`, `18-30`) remains `> 0` for `scratch_mixed` |
+| Supporting | Supporting / Exploratory | Random-only emergence, mixed vs ImageNet comparison, grid advantage, group-size decoding, cross-group-size transfer, and ID-vs-OOD paired advantage difference |
+
+### 13.2 Dataset construction, splits, and leakage prevention
+
+Datasets are generated per replicate seed by `numsense/stimuli/developmental.py` using the DeWind-style cue-jittered `dots` generator (`numsense/stimuli/matched.py`, `numsense/stimuli/sets.py`):
+
+* **Independent splits with disjoint seeds and yokes:** `train_mixed`, `train_random`, `val`, `id_test`, `ood_test`, and `factorial` each use an independent split-specific RNG namespace (`dev/<seed>/<split>`), ensuring that matched appearance draws (`yoke_uid`) never leak across splits.
+* **Training splits (`train_numbers`, default `1-16`):**
+  * `train_mixed`: `train_per_count` images per count, balanced across valid arrangements (`random`, `groups`, `grid`) at each count and across valid group sizes within `groups`.
+  * `train_random`: identical count budget per number, restricted to `random` arrays only (supporting control testing whether explicit exposure to grouped/grid layouts is required).
+* **Evaluation splits:**
+  * `val` (`1-16`, matched across arrangements): used exclusively for monitoring validation loss/MAE and selecting `best_val.pt`.
+  * `id_test` (`1-16`, matched across arrangements): fixed held-out in-distribution evaluation set shared across all checkpoints and model conditions within a seed.
+  * `ood_test` (`18-30`, matched across arrangements): fixed held-out out-of-distribution set excluded completely from training, validation, checkpoint selection, and decoder fitting.
+  * `factorial` (`totals: [8, 12, 16]`, `group_sizes: [2, 4]`): orthogonal in-distribution crossed design for total vs. group-count vs. group-size analyses.
+* **Group-size configuration note:** The project abstract specifies groups of up to five items, whereas `configs/default.yaml` uses `group_sizes: [2, 3, 4, 5, 6]`. To preserve compatibility with completed core results, `configs/default.yaml` is left unchanged; the developmental configs set `group_sizes: [2, 3, 4, 5]` and factorial `group_sizes: [2, 4]`, which keeps all factorial totals inside `1-16` while matching the abstract's group-size bound.
+* **Recorded visual cues:** Item radius, total area, convex hull area, hull corners, density, total perimeter, mean nearest-neighbor distance (`nn_dist`), and DeWind `log_size` / `log_spacing` are recorded per image in `manifest.csv`. Local proximity (`nn_dist`) remains inherently tied to spatial grouping.
+* **Leakage checks:** `verify_split_integrity` asserts disjoint `image_path`, `yoke_uid`, and `seed_tag` across all splits, and disjoint count ranges between `train`/`val`/`id_test` and `ood_test`.
+
+### 13.3 Model architecture and training
+
+* **Architecture:** `torchvision.models.resnet50(weights=None)` with `fc` replaced by `nn.Linear(2048, 1)` predicting unconstrained scalar log numerosity (`log n`). No pretrained weights are loaded.
+* **Objective & evaluation:** Smooth L1 loss (`beta = 0.1`, configurable to MSE) in log space; predictions are exponentiated (`exp(pred_log)`) into count space without clamping to the training range.
+* **Training & checkpointing:** AdamW (`lr = 5e-4`, `weight_decay = 1e-4`), cosine LR schedule, optional horizontal/vertical flips (count- and cue-preserving symmetries), and CUDA mixed precision when available.
+* **Checkpoint schedule:** `epoch_0.pt` (exact random initialization prior to any gradient step), intermediate scheduled epochs (`[0, 1, 2, 5, 10, 15, 20, 30]` in `developmental.yaml`), `best_val.pt` (lowest `val_loss`), and `last.pt` (for `--resume`). Every checkpoint stores initialization seed, regime, epoch, split metadata, metrics, and a SHA256 `ckpt_hash` of parameter tensors.
+
+### 13.4 Developmental representation analysis
+
+Feature extraction (`numsense/models/extract_dev.py`) runs in `eval()` mode without gradients over the fixed `id_test`, `ood_test`, and `factorial` splits for every checkpoint and the frozen `ImageNet` ResNet-50 reference (`conv1, layer1, layer2, layer3, layer4, avgpool` with `pool = 2`). Cache signatures include `ckpt_hash`, checkpoint tag/epoch, layer configuration, and evaluation paths to prevent stale or cross-checkpoint reuse.
+
+At every checkpoint and layer (`numsense/analysis/developmental.py`):
+
+* **Total numerosity:** cross-validated ridge regression on `log(n)` (`yoke_folds`) over `id_test` (`id_total_r`, `id_total_r2`, `id_total_mae_log`, `id_total_mae_count`, `id_total_exact_acc`).
+* **Factorial decoding:** on `factorial`, joint ridge decoding of `log(total)`, `log(n_groups)`, and `log(group_size)` with `log_size` and `log_spacing` covariates controlled via partial correlations (`r_total_partial_ngroups`, `r_total_partial_groupsize`, `r_group_count_partial_total`, `r_group_size_partial_total`), plus cross-factor generalization (`total_cross_gs_r`, `gs_cross_total_r`).
+* **Identifiability limitation:** For equal-sized groups, `total = n_groups * group_size` (`log n = log k + log g`). These three quantities therefore have only two independent degrees of freedom: holding `total` constant makes `group_count` and `group_size` strictly inversely collinear. Decodability of all three quantities must not be interpreted as proof of three independent mechanisms.
+* **Grouping advantage:** cue-adjusted Weber fractions `weber_w` and unadjusted `weber_w_raw` per arrangement (`random`, `groups`, `grid`) at matched ID counts (`[4, 6, 8, 9, 12, 15, 16]`), `adv_groups = log(w_random / w_groups)`, `adv_grid = log(w_random / w_grid)`, and bound flags (`at_bound` at `[0.01, 5.0]`).
+
+### 13.5 Behavioral vs. representational OOD generalization
+
+`numsense/analysis/generalization.py` separates two distinct forms of extrapolation to unseen counts (`18-30`):
+
+1. **Behavioral generalization:** evaluates the from-scratch regression head directly on `id_test` and `ood_test` without retraining or recalibration, reporting MAE, RMSE, mean signed error (bias), relative error, exact rounded accuracy, correlation, and behavioral Weber fractions, benchmarked against constant baselines computed strictly from the training split (`baseline_train_mean`, `baseline_train_median`, `baseline_train_log_mean`).
+2. **Representational generalization:** for each condition (Epoch 0, ImageNet, intermediate and final `scratch_mixed` / `scratch_random` checkpoints) and each layer, fits `RidgeDecoder` (`fit_ridge_decoder`: scaler, `Z_CLIP = 5`, LOO `alpha` selection, linear weights) strictly on ID counts (`id_test` matched counts), freezes the preprocessing and decoder, applies it to `ood_test` matched counts (`[18, 20, 24, 25, 28, 30]`), and estimates OOD Weber fractions (`weber_from_comparisons`) directly from those held-out predictions without refitting on OOD counts. Both precision (`weber_w`, `adv_groups`) and absolute error/bias (`mae`, `mean_signed_err`, `log_bias`) are reported so precision is never conflated with unbiased absolute extrapolation.
+
+### 13.6 Statistical methodology and outputs
+
+* **Unit of replication:** `seed` (independent stimulus draws, model initializations, and CV splits). Individual images, layers, and epochs within a seed are never treated as independent replicates.
+* **Multiple-comparison control:** Primary hypotheses (`D1-D7`) are tested across seeds using one-sample/paired t-tests with 95% t-CIs and Holm correction together. Supporting and exploratory layer-by-epoch tests are uncorrected and labeled separately. Seeds `< 3` or saturated Weber fits (`at_bound`) are flagged explicitly.
+
+Outputs in `results/<run_name>/`:
+
+| File | Contents |
+|---|---|
+| `summary.md` | Verdicts, ID/OOD tables, bound flags, embedded figures |
+| `hypotheses.csv` | Primary (`D1-D7`) and supporting/exploratory tests across seeds |
+| `results_tidy.csv` | Long-format table (`condition, seed, checkpoint, epoch, layer, arrangement, count_range, metric, value`) |
+| `training_log.csv`, `behavioral_summary.csv` | Training dynamics and behavioral ID/OOD metrics |
+| `weber_summary.csv`, `dev_advantage.csv`, `dev_representations.csv` | Developmental Weber fractions, grouping advantages, and representation scores |
+| `repr_ood_summary.csv`, `dev_repr_ood_advantage.csv` | Frozen-decoder OOD precision, bias, and grouping advantage |
+| `figures/fig1_training_dynamics.png` | Loss, MAE, and exact accuracy vs. training epoch |
+| `figures/fig2_representation_development.png` | Total numerosity, group count, and group size decoding across epochs |
+| `figures/fig3_layer_by_epoch_heatmaps.png` | Layer-by-epoch heatmaps for total, group count, and group size |
+| `figures/fig4_grouping_advantage_development.png` | Grouping advantage across layers and training epochs vs. Epoch 0 & ImageNet |
+| `figures/fig5_numerosity_extrapolation.png` | Actual vs. predicted numerosity (`1-30`) by arrangement with train/OOD boundary |
+| `figures/fig6_ood_performance.png` | OOD MAE, relative error, and Weber `w` across conditions and arrangements |
+| `figures/fig7_id_vs_ood_grouping_advantage.png` | In-distribution vs. out-of-distribution grouping advantage across conditions and layers |
+
+### 13.7 Running locally and on PACE
+
+Smoke run (1 seed, small dataset — for pipeline verification only, not scientific inference):
+
+```bash
+.venv/Scripts/python -m numsense dev-all -c configs/smoke_developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-aggregate -c configs/smoke_developmental.yaml
+```
+
+Individual commands (resumable, cached):
+
+```bash
+.venv/Scripts/python -m numsense dev-data      -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-train     -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-extract   -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-analyze   -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-ood       -c configs/developmental.yaml --seed 0
+.venv/Scripts/python -m numsense dev-aggregate -c configs/developmental.yaml
+```
+
+Full experiment on PACE (10 independent seed GPU jobs + aggregation):
+
+```bash
+python -m numsense prefetch -c configs/developmental.yaml   # once on login node if ResNet-50 weights are not yet cached
+bash pace/submit_developmental.sh
+```
+
+Unit and integration tests (`tests/test_developmental.py`, `tests/test_generalization.py`, `tests/test_models_numerosity.py`):
+
+```bash
+.venv/Scripts/python -m pytest -q
+```
+
+### 13.8 Standardized integration into the Section 5–6 model comparison
+
+The developmental experiment (`docs/developmental_results/`) evaluates models separately on ID (`1-16`) and unseen OOD (`18-30`) dot arrays with group sizes `2-5`, whereas the Section 5–6 model comparison (`configs/models.yaml`) evaluates all networks on `1-30` (`dots`, `clipart`, group sizes `2-6`). Because those count ranges and decoders differ (fitting a `1-30` ridge decoder is full-range readout, **not** strict OOD generalization), the already-trained epoch-30 checkpoints (`data/models/developmental/seed<k>/{mixed,random_only}/epoch_30.pt`) are evaluated through the exact `models.yaml` pipeline before combining them with the existing 17-network results.
+
+* **Model registration & validation:** `resnet50_num_mixed` (`ResNet-50 Numerosity (mixed)`) and `resnet50_num_random` (`ResNet-50 Numerosity (random-only)`) in `numsense/models/registry.py` reconstruct `resnet50(weights=None)` with the single-output regression head, load `epoch_30.pt` strictly, verify `arch`, `pretrained=False`, `weights_init=random`, `seed`, `regime`, `epoch`, and SHA-256 `ckpt_hash`, and include `ckpt_hash` in feature-cache signatures (`numsense/models/extract.py`).
+* **Configurations:**
+  * `configs/models_numerosity.yaml`: identical stimulus/CV/Weber/layer settings to `configs/models.yaml`, reusing `data/stimuli/models/seed<k>/` read-only when present (or generating deterministic matched stimuli under `data/stimuli/models_numerosity/seed<k>/` while verifying zero overlap with `data/stimuli/developmental/`).
+  * `configs/smoke_models_numerosity.yaml`: single-seed (`seed=0`) verification config for PACE smoke testing.
+  * `configs/models_numerosity_photos.yaml`: optional PixMo-Count photo evaluation matching `configs/models_photos.yaml`; if not run, photos remain marked `not evaluated` (never zero-filled).
+  * `configs/models_combined.yaml`: merges `results/models/` (unpacked automatically from `results_light.tgz` if needed) with `results/models_numerosity/` into `results/models_numerosity/combined/`, preserving confirmatory `H1-H3` tests on `resnet50`, recalculating exploratory Holm corrections across all evaluated trained models, and generating updated `model_comparison.png` and `advantage_by_depth_models.png` across all models in `ResNet-50, training`.
+* **Result locations:**
+  * Raw per-seed evaluation outputs: `results/models_numerosity/seed<k>/`
+  * Combined tables & figures: `results/models_numerosity/combined/`
+  * Published tables & figures (published from PACE via `publish-models`): `docs/model_comparison_results/` and `docs/figures/{model_comparison,advantage_by_depth_models}.png`
+
+**PACE execution commands (`ice-gpu` A100):**
+
+```bash
+git pull origin feat/developmental-ood-training
+bash pace/models_numerosity_preflight.sh                  # verify all 20 checkpoints & stimuli
+sbatch pace/models_numerosity_smoke.sbatch                # 1-seed smoke check (seed 0)
+bash pace/submit_models_numerosity.sh                     # prep -> 20-task array (0-19) -> combine & publish
+bash pace/export_models_numerosity.sh                     # lightweight tgz without checkpoints/feature caches
+```

@@ -1,0 +1,61 @@
+run_name: models_numerosity/combined
+n_seeds: 10
+seed: 0
+image_size: 224
+numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+
+merge_runs: [models, models_numerosity]
+
+stimuli:
+  per_cell: 16
+  items: [dots, clipart]
+  arrangements: [random, groups, grid]
+  sets: []
+  symbols: []
+  scenes: {types: []}
+  group_sizes: [2, 3, 4, 5, 6]
+  factorial: {totals: [12, 18, 24], group_sizes: [2, 3, 6]}
+  jitter:
+    radius_ref: [3.6, 4.9]
+    hull_ref: [12000, 16000]
+    grid_max_aspect: 2.0
+
+datasets: {}
+
+models:
+  - {name: resnet50, label: "ResNet-50 (ImageNet labels)", group: "ResNet-50, training", layers: &res [conv1, layer1, layer2, layer3, layer4, avgpool], pool: 2}
+  - {name: resnet50, untrained: true, label: "ResNet-50 untrained", layers: *res, pool: 2}
+  - {name: dino_resnet50, label: "ResNet-50 DINO (no labels)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  - {name: clip_resnet50, label: "ResNet-50 CLIP (captions)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  - {name: sin_resnet50, label: "ResNet-50 Stylized-ImageNet (shape)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2}
+  - {name: resnet50_num_mixed, label: "ResNet-50 Numerosity (mixed)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2, ckpt_run: developmental, regime: mixed, epoch: 30}
+  - {name: resnet50_num_random, label: "ResNet-50 Numerosity (random-only)", group: "ResNet-50, training", baseline: resnet50__untrained, layers: *res, pool: 2, ckpt_run: developmental, regime: random_only, epoch: 30}
+  - {name: resnet18, label: "ResNet-18", group: "ResNet depth", layers: *res, pool: 2}
+  - {name: resnet18, untrained: true, label: "ResNet-18 untrained", layers: *res, pool: 2}
+  - {name: resnet101, label: "ResNet-101", group: "ResNet depth", layers: *res, pool: 2}
+  - {name: resnet101, untrained: true, label: "ResNet-101 untrained", layers: *res, pool: 2}
+  - {name: alexnet, label: "AlexNet", group: "Classic CNNs", layers: &alex [features.1, features.4, features.7, features.9, features.11, classifier.5], pool: 2}
+  - {name: alexnet, untrained: true, label: "AlexNet untrained", layers: *alex, pool: 2}
+  - {name: vgg19, label: "VGG-19", group: "Classic CNNs", layers: &vgg [features.4, features.9, features.18, features.27, features.36, classifier.4], pool: 2}
+  - {name: vgg19, untrained: true, label: "VGG-19 untrained", layers: *vgg, pool: 2}
+  - {name: vit_b_16, label: "ViT-B/16 (ImageNet labels)", group: "Transformers", layers: &vit [conv_proj, encoder.layers.encoder_layer_2, encoder.layers.encoder_layer_5, encoder.layers.encoder_layer_8, encoder.layers.encoder_layer_11, encoder.ln], pool: 2}
+  - {name: vit_b_16, untrained: true, label: "ViT-B/16 untrained", layers: *vit, pool: 2}
+  - {name: dinov2_base, label: "DINOv2 ViT-B/14 (no labels)", group: "Transformers", baseline: vit_b_16__untrained, layers: [block0, block3, block6, block9, block12, pooled], pool: 2}
+  - {name: clip_vit_b16, label: "CLIP ViT-B/16 (captions)", group: "Transformers", baseline: vit_b_16__untrained, layers: [block0, block3, block6, block9, block12, embed], pool: 2}
+
+extract: {batch_size: 64, device: auto, dtype: float32, num_workers: 4}
+
+analysis:
+  suite: core
+  primary_model: resnet50
+  primary_layer: avgpool
+  folds: 5
+  repeats: 10
+  max_ratio: 1.5
+  photos_run: models_photos
+  extra_photos_runs: [models_numerosity_photos]
+  human_reference:
+    source: "Maldonado Moscoso et al. 2020, Sci Rep 10:14979 (single task, Fig. 2 legend)"
+    w_random: 0.118
+    w_groups: 0.099

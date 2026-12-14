@@ -65,14 +65,60 @@ def _matched_rows(cfg: dict, save) -> list[dict]:
     return rows
 
 
+def _check_source_stimuli(cfg: dict, sig: str) -> pd.DataFrame | None:
+    from ..config import ROOT, resolve
+
+    src_base = cfg.get("stimuli_source_run")
+    if not src_base:
+        return None
+    src_name = f"{src_base}/seed{cfg['seed']}" if cfg.get("n_seeds") else src_base
+    src_dir = ROOT / "data" / "stimuli" / src_name
+    man_p, par_p = src_dir / "manifest.csv", src_dir / "params.json"
+    if not (man_p.exists() and par_p.exists()):
+        return None
+    if par_p.read_text() != sig:
+        return None
+    df = pd.read_csv(man_p)
+    if df.empty or not all(resolve(p).exists() for p in df["image_path"]):
+        return None
+    print(f"[stimuli] reusing verified source manifest {rel(man_p)} ({len(df)} images)")
+    return df
+
+
+def verify_eval_disjoint_from_train(man: pd.DataFrame, cfg: dict) -> None:
+    from ..config import ROOT
+
+    if man.empty:
+        return
+    eval_paths = set(man["image_path"].astype(str))
+    for p in eval_paths:
+        if "/developmental/" in p or "\\developmental\\" in p:
+            raise AssertionError(f"Evaluation manifest references developmental stimulus path: {p}")
+    train_run = cfg.get("train_stimuli_check_run", "developmental")
+    tr_man = ROOT / "data" / "stimuli" / train_run / f"seed{cfg['seed']}" / "manifest.csv"
+    if tr_man.exists():
+        tdf = pd.read_csv(tr_man)
+        tr_paths = set(tdf.loc[tdf["split"].isin(["train_mixed", "train_random"]), "image_path"].astype(str))
+        overlap = eval_paths & tr_paths
+        if overlap:
+            raise AssertionError(f"Evaluation stimuli overlap with developmental training stimuli: {len(overlap)} shared paths")
+
+
 def build_synthetic(cfg: dict, force: bool = False) -> pd.DataFrame:
     out = stimuli_dir(cfg)
     man_path = out / "manifest.csv"
     sig = json.dumps({k: cfg[k] for k in ("seed", "image_size", "numbers", "stimuli")}, sort_keys=True)
+    if not force:
+        reused = _check_source_stimuli(cfg, sig)
+        if reused is not None:
+            verify_eval_disjoint_from_train(reused, cfg)
+            return reused
     if man_path.exists() and (out / "params.json").exists() and not force:
         if (out / "params.json").read_text() == sig:
             print(f"[stimuli] reusing {rel(man_path)}")
-            return pd.read_csv(man_path)
+            df = pd.read_csv(man_path)
+            verify_eval_disjoint_from_train(df, cfg)
+            return df
 
     rng = random.Random(cfg["seed"])
     size, numbers, sc = cfg["image_size"], cfg["numbers"], cfg["stimuli"]
@@ -167,6 +213,7 @@ def build_synthetic(cfg: dict, force: bool = False) -> pd.DataFrame:
     if df.empty:
         return df
     df["unit"] = df["format"] + "/" + df["condition"]
+    verify_eval_disjoint_from_train(df, cfg)
     out.mkdir(parents=True, exist_ok=True)
     df.to_csv(man_path, index=False)
     (out / "params.json").write_text(sig)

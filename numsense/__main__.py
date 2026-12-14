@@ -81,11 +81,15 @@ def preview(cfg, man, per_unit=8):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="numsense")
     ap.add_argument("cmd", choices=["stimuli", "data", "train-counter", "extract", "vlm", "analyze", "all", "preview",
-                                    "prefetch", "aggregate", "list-models"])
+                                    "prefetch", "aggregate", "list-models", "combine-models", "publish-models",
+                                    "dev-data", "dev-train", "dev-extract", "dev-analyze", "dev-ood", "dev-aggregate", "dev-all"])
     ap.add_argument("-c", "--config", default="configs/default.yaml")
     ap.add_argument("--seed", type=int, default=None, help="replicate to run (configs with n_seeds)")
     ap.add_argument("--model", default=None,
                     help="only these models (comma-separated keys, e.g. resnet50,resnet50__untrained)")
+    ap.add_argument("--regime", default=None,
+                    help="developmental training regimes (comma-separated: mixed,random_only)")
+    ap.add_argument("--no-resume", action="store_true", help="do not resume developmental training from last checkpoint")
     ap.add_argument("--force", action="store_true", help="rebuild cached stimuli / features")
     ap.add_argument("--keep-awake", action="store_true",
                     help="Windows: block idle sleep while this process runs (released automatically on exit)")
@@ -111,13 +115,55 @@ def main(argv=None):
         cfg["_model_subset"] = True
     if a.cmd == "prefetch":
         from .datasets import fetch_all
-        from .models.registry import Encoder
+        from .models.registry import SPECS, Encoder
 
         for m in cfg["models"]:
-            if not m.get("untrained"):
+            if not m.get("untrained") and SPECS[m["name"]]["kind"] != "scratch_ckpt":
                 Encoder(m["name"], layers=m.get("layers"))
                 print(f"[prefetch] {m['name']} weights ready")
         fetch_all(cfg, a.force)
+        return
+    if a.cmd == "combine-models":
+        from .analysis.aggregate import aggregate, ensure_models_archive_unpacked
+
+        ensure_models_archive_unpacked()
+        aggregate(cfg)
+        return
+    if a.cmd == "publish-models":
+        from .analysis.aggregate import publish_model_comparison
+        from .config import ROOT
+
+        out_dir = publish_model_comparison(ROOT / "results" / cfg["base_run_name"], force=a.force)
+        print(f"[publish] published model comparison -> {rel(out_dir)}")
+        return
+    is_dev = cfg["analysis"].get("suite") == "developmental" or a.cmd.startswith("dev-")
+    regimes = a.regime.split(",") if a.regime else None
+    if a.cmd == "dev-aggregate" or (a.cmd == "aggregate" and is_dev):
+        from .analysis.dev_aggregate import aggregate_developmental
+
+        aggregate_developmental(cfg)
+        return
+    if is_dev:
+        from .analysis.developmental import run_developmental_analysis
+        from .analysis.generalization import run_generalization_analysis
+        from .models.extract_dev import extract_developmental
+        from .models.train_scratch import train_developmental
+        from .stimuli.developmental import build_developmental_datasets
+
+        if a.cmd in ("dev-data", "dev-all", "data", "all"):
+            man = build_developmental_datasets(cfg, a.force)
+        else:
+            man = load_manifest(cfg)
+        if a.cmd == "preview":
+            preview(cfg, man)
+        if a.cmd in ("dev-train", "dev-all", "all"):
+            train_developmental(cfg, man, force=a.force, regimes=regimes, resume=not a.no_resume)
+        if a.cmd in ("dev-extract", "dev-all", "extract", "all"):
+            extract_developmental(cfg, man, force=a.force, regimes=regimes)
+        if a.cmd in ("dev-analyze", "dev-all", "analyze", "all"):
+            run_developmental_analysis(cfg, man)
+        if a.cmd in ("dev-ood", "dev-analyze", "dev-all", "analyze", "all"):
+            run_generalization_analysis(cfg, man)
         return
     if a.cmd == "aggregate":
         from .analysis.aggregate import aggregate

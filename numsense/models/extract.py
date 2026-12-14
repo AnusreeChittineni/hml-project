@@ -100,10 +100,27 @@ def _zero_shot(enc: Encoder, man: pd.DataFrame, img_emb: np.ndarray, device) -> 
     return pred, texts
 
 
-def _signature(cfg: dict, m: dict, man: pd.DataFrame) -> str:
+def _resolve_ckpt(cfg: dict, m: dict) -> tuple[str | None, str | None]:
+    kind = SPECS[m["name"]]["kind"]
+    if kind == "tv_ckpt":
+        from .train import counter_path
+
+        p = resolve(m.get("ckpt") or str(counter_path(cfg)))
+        h = hashlib.sha256(p.read_bytes()).hexdigest()[:16] if p.exists() else None
+        return str(p), h
+    if kind == "scratch_ckpt":
+        from .registry import checkpoint_hash_for_model, resolve_scratch_ckpt
+
+        p = resolve_scratch_ckpt(m, cfg["seed"])
+        h = checkpoint_hash_for_model(p)
+        return str(p), h
+    return None, None
+
+
+def _signature(cfg: dict, m: dict, man: pd.DataFrame, ckpt_hash: str | None = None) -> str:
     """Changes whenever the images, the seed or the readout of this model change."""
     s = json.dumps([m, cfg["seed"], cfg["image_size"], cfg["stimuli"], cfg["extract"].get("dtype"),
-                    man["image_path"].tolist()], sort_keys=True, default=str)
+                    ckpt_hash, man["image_path"].tolist()], sort_keys=True, default=str)
     return hashlib.md5(s.encode()).hexdigest()
 
 
@@ -118,20 +135,26 @@ def extract_all(cfg: dict, man: pd.DataFrame, force: bool = False) -> None:
         key = model_key(m)
         path = out_dir / f"{key}.npz"
         meta_p = out_dir / f"{key}.json"
+        ckpt, ckpt_hash = _resolve_ckpt(cfg, m)
+        cur_sig = _signature(cfg, m, man, ckpt_hash=ckpt_hash)
         if path.exists() and meta_p.exists() and not force:
             meta = json.loads(meta_p.read_text())
             if meta.get("n_rows") == len(man) and meta.get("first_last") == [sig[0], sig[-1]] \
-                    and meta.get("sig", _signature(cfg, m, man)) == _signature(cfg, m, man):  # no sig: older cache
+                    and meta.get("ckpt_hash") == ckpt_hash \
+                    and meta.get("sig", cur_sig) == cur_sig:
                 print(f"[extract] {key}: cached")
                 continue
         t0 = time.time()
-        ckpt = None
-        if SPECS[m["name"]]["kind"] == "tv_ckpt":
-            from .train import counter_path
-
-            ckpt = str(counter_path(cfg))
+        kw = {}
+        if SPECS[m["name"]]["kind"] == "scratch_ckpt":
+            spec = SPECS[m["name"]]
+            kw = dict(
+                expected_regime=m.get("regime", spec.get("regime")),
+                expected_epoch=int(m.get("epoch", spec.get("default_epoch", 30))),
+                expected_seed=int(m.get("ckpt_seed", cfg["seed"])),
+            )
         enc = Encoder(m["name"], m.get("untrained", False), cfg["seed"], ckpt=ckpt,
-                      layers=m.get("layers"), pool=m.get("pool", 1)).to(device)
+                      layers=m.get("layers"), pool=m.get("pool", 1), **kw).to(device)
         ds = ImageSet(man["image_path"], cfg["image_size"], enc.mean, enc.std)
         dl = DataLoader(ds, batch_size=ecfg.get("batch_size", 32), num_workers=ecfg.get("num_workers", 0))
         feats = {ln: [] for ln in enc.layers}
@@ -149,7 +172,8 @@ def extract_all(cfg: dict, man: pd.DataFrame, force: bool = False) -> None:
             raise FloatingPointError(f"{key}: non-finite activations in {bad}; set extract.dtype: float32")
         np.savez_compressed(path, **arrays)
         meta_p.write_text(json.dumps(dict(model=m["name"], key=key, family=enc.family, untrained=bool(m.get("untrained")),
-                                          layers=enc.layers, n_rows=len(man), sig=_signature(cfg, m, man), first_last=[sig[0], sig[-1]],
+                                          layers=enc.layers, n_rows=len(man), ckpt_hash=ckpt_hash, ckpt_path=rel(resolve(ckpt)) if ckpt else None,
+                                          sig=cur_sig, first_last=[sig[0], sig[-1]],
                                           seconds=round(time.time() - t0, 1)), indent=1))
         print(f"[extract] {key}: {len(man)} images x {len(enc.layers)} layers in {time.time() - t0:.0f}s -> {rel(path)}")
         del enc, feats, arrays, dl, ds
