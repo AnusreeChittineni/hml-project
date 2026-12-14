@@ -564,12 +564,25 @@ def publish_model_comparison(src_dir, docs_dir=None, min_seeds: int = 3, force: 
     fig_dst = docs / "figures"
     comp_dir.mkdir(parents=True, exist_ok=True)
     fig_dst.mkdir(parents=True, exist_ok=True)
-    for fname in ("models.csv", "hypotheses.csv", "weber_summary.csv", "advantage.csv", "summary.md"):
-        p = src / fname
-        if p.exists():
-            shutil.copy2(p, comp_dir / fname)
     for fname in ("model_comparison.png", "advantage_by_depth_models.png"):
         p = src / "figures" / fname
         if p.exists():
             shutil.copy2(p, fig_dst / fname)
+    for fname in ("models.csv", "hypotheses.csv", "weber_summary.csv", "advantage.csv"):
+        p = src / fname
+        if p.exists():
+            shutil.copy2(p, comp_dir / fname)
+    sum_p = src / "summary.md"
+    if sum_p.exists():
+        import re
+
+        lines_out = []
+        for line in sum_p.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^!\[([^\]]*)\]\(figures/([^)]+)\)$", line.strip())
+            if m:
+                if (fig_dst / m.group(2)).exists():
+                    lines_out.append(f"![{m.group(1)}](../figures/{m.group(2)})")
+            else:
+                lines_out.append(line)
+        (comp_dir / "summary.md").write_text("\n".join(lines_out) + "\n", encoding="utf-8")
     return comp_dir

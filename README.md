@@ -159,20 +159,27 @@ Photos go through steps 1-3 once (no seeds); step 3 also runs the permutation te
 ## 5. Model comparison (exploratory)
 
 ResNet-50 says ImageNet training produces the advantage, late in the network. To ask which part of
-training does it, the same design runs on 11 networks (`configs/models.yaml`):
+training does it, the same design runs across 11 pretrained networks (`configs/models.yaml`) plus 2
+from-scratch numerosity-trained ResNet-50 conditions (`configs/models_numerosity.yaml`, combined via
+`configs/models_combined.yaml`):
 
 | group | models | question |
 |---|---|---|
-| ResNet-50, training | ImageNet labels (primary), DINO (self-supervised, no labels), CLIP (image-caption pairs), Stylized-ImageNet (shape-biased) | labels, language, or shape bias? |
+| ResNet-50, training | ImageNet labels (primary), DINO (self-supervised, no labels), CLIP (image-caption pairs), Stylized-ImageNet (shape-biased), Numerosity (mixed), Numerosity (random-only) | labels, language, shape bias, or direct numerosity training? |
 | ResNet depth | ResNet-18, ResNet-101 | does depth help? |
 | Classic CNNs | AlexNet, VGG-19 | the networks of earlier number-sense work |
 | Transformers | ViT-B/16, DINOv2 ViT-B/14, CLIP ViT-B/16 | does global attention change when it appears? |
 
 * The confirmatory tests stay on ResNet-50 alone. Every other model is exploratory.
 * Each architecture has an untrained baseline (ResNet-18/50/101, AlexNet, VGG-19, ViT-B/16): 17
-  networks in all. DINO, CLIP and Stylized ResNet-50 share the untrained ResNet-50; DINOv2 and CLIP ViT
-  share the untrained ViT-B/16. CLIP's ResNet-50 has a slightly different stem and attention pooling, so
-  its baseline is approximate.
+  networks in `configs/models.yaml` plus the 2 numerosity-trained ResNet-50 models (19 networks in all).
+  DINO, CLIP, Stylized, Numerosity (mixed), and Numerosity (random-only) ResNet-50 share the untrained
+  ResNet-50 baseline; DINOv2 and CLIP ViT share the untrained ViT-B/16. CLIP's ResNet-50 has a slightly
+  different stem and attention pooling, so its baseline is approximate.
+* Numerosity (mixed) and Numerosity (random-only) were trained from scratch on counts 1–16 for 30 epochs
+  using `configs/developmental.yaml`, then evaluated unmodified (epoch-30 checkpoints, no retraining)
+  through the exact `configs/models.yaml` `1–30` dots and clip art protocol. Real photos (`models_photos`)
+  were not evaluated for these two models and are marked `not evaluated`.
 * Six readouts per model, from the first stage to the final pooled vector; H1 is tested at the last
   (AlexNet: conv1-5 and fc7; VGG-19: the 5 pooling stages and fc7; ViTs: patch embedding, blocks 3, 6,
   9, 12 and the final pooled vector). Models differ in depth, so layer effects are compared on
@@ -180,12 +187,14 @@ training does it, the same design runs on 11 networks (`configs/models.yaml`):
 * Transformer blocks are read as the CLS token plus the patch tokens averaged to a 2x2 grid, matching the
   2x2 layout kept from the CNN feature maps.
 * Weights: torchvision (ResNets, AlexNet, VGG, ViT), the authors' releases (DINO ResNet-50, Stylized
-  ResNet-50), open_clip (CLIP ResNet-50) and Hugging Face (DINOv2, CLIP ViT).
+  ResNet-50), open_clip (CLIP ResNet-50), Hugging Face (DINOv2, CLIP ViT), and our developmental
+  epoch-30 checkpoints (`data/models/developmental/`).
 
 ### Every column of `models.csv`
 
-One row per network. Each test has `_estimate`, `_lo`, `_hi` (95% CI), `_p` and, for pretrained models,
-`_p_holm` (Holm across the 11 pretrained models). Untrained rows are references and are not tested.
+One row per network. Each test has `_estimate`, `_lo`, `_hi` (95% CI), `_p` and, for trained models,
+`_p_holm` (Holm across the evaluated trained models—13 models on dots/clipart/depth/vs-untrained, 11 on
+photos). Untrained rows are references and are not tested.
 
 | prefix | test (one-sided, > 0) |
 |---|---|
@@ -201,8 +210,11 @@ In `summary.md` the same table marks Holm p < 0.05 with `*`.
 
 ## 6. Results
 
-Full numbers: `results/core/summary.md` and `results/models/summary.md` (10 seeds, 366 photos per
-layout, 1000 permutations). Figures here are copies in `docs/figures/`.
+Full numbers: `results/core/summary.md`, `results/models/summary.md`, and the combined 19-network tables in
+[docs/model_comparison_results/summary.md](docs/model_comparison_results/summary.md) (`models.csv`, 10 seeds,
+366 photos per layout, 1000 permutations). Separate developmental (1–16) and OOD generalization (18–30)
+results live in [docs/developmental_results/summary.md](docs/developmental_results/summary.md). Figures here
+are in `docs/figures/`.
 
 ### Confirmatory (ResNet-50)
 
@@ -234,49 +246,67 @@ layout, 1000 permutations). Figures here are copies in `docs/figures/`.
 
 ### Model comparison (exploratory)
 
-Dots advantage at each model's last layer (people: 0.176; `*` = Holm p < 0.05 across the 11 pretrained
-models):
+Dots advantage at each model's last layer (people: 0.176; `*` = Holm p < 0.05 across the 13 trained
+models evaluated on dots/clipart/depth, and 11 pretrained models evaluated on photos;
+[docs/model_comparison_results/models.csv](docs/model_comparison_results/models.csv)):
 
 | model | dots | vs untrained | rise over layers | clip art | photos (p) |
 |---|---|---|---|---|---|
-| **ResNet-50, ImageNet labels** | **0.112*** | 0.378* | 0.159* | −0.084 | −0.41 (0.91) |
-| ResNet-50 CLIP (captions) | 0.040 | 0.306* | −0.017 | −0.165 | −0.62 (0.96) |
-| VGG-19 | 0.040 | 0.404* | 0.089 | −0.137 | −0.14 (0.66) |
-| ResNet-18 | 0.019 | 0.281* | −0.014 | −0.233 | −0.50 (0.85) |
-| ResNet-101 | −0.014 | 0.353* | 0.008 | −0.150 | −0.29 (0.82) |
-| AlexNet | −0.115 | 0.330* | 0.040 | −0.185 | −0.22 (0.72) |
-| CLIP ViT-B/16 (captions) | −0.125 | 0.011 | 0.355* | −0.150 | −0.47 (0.93) |
-| ResNet-50 DINO (no labels) | −0.150 | 0.116* | −0.170 | −0.232 | −0.55 (0.99) |
-| ResNet-50 Stylized-ImageNet | −0.151 | 0.115* | −0.123 | −0.112 | −0.75 (0.96) |
-| ViT-B/16 (ImageNet labels) | −0.320 | −0.184 | −0.260 | −0.187 | −0.56 (0.91) |
-| DINOv2 ViT-B/14 (no labels) | −0.341 | −0.205 | −0.369 | −0.189 | −0.25 (0.70) |
+| **ResNet-50, ImageNet labels** | **0.112*** | 0.378* | 0.159* | −0.084 | −0.414 (0.911) |
+| ResNet-50 CLIP (captions) | 0.040 | 0.306* | −0.017 | −0.165 | −0.616 (0.956) |
+| VGG-19 | 0.040 | 0.404* | 0.089 | −0.137 | −0.135 (0.664) |
+| ResNet-18 | 0.019 | 0.281* | −0.014 | −0.233 | −0.498 (0.851) |
+| ResNet-101 | −0.014 | 0.353* | 0.008 | −0.150 | −0.288 (0.823) |
+| AlexNet | −0.115 | 0.330* | 0.040 | −0.185 | −0.215 (0.715) |
+| CLIP ViT-B/16 (captions) | −0.125 | 0.011 | 0.355* | −0.150 | −0.473 (0.934) |
+| ResNet-50 DINO (no labels) | −0.150 | 0.116 | −0.170 | −0.232 | −0.552 (0.991) |
+| ResNet-50 Stylized-ImageNet | −0.151 | 0.115* | −0.123 | −0.112 | −0.746 (0.959) |
+| ViT-B/16 (ImageNet labels) | −0.320 | −0.184 | −0.260 | −0.187 | −0.556 (0.906) |
+| DINOv2 ViT-B/14 (no labels) | −0.341 | −0.205 | −0.369 | −0.189 | −0.249 (0.703) |
+| ResNet-50 Numerosity (mixed) | −0.462 | −0.196 | −0.421 | −0.125 | not evaluated |
+| ResNet-50 Numerosity (random-only) | −0.547 | −0.281 | −0.586 | −0.101 | not evaluated |
 | *untrained CNNs* | −0.26 to −0.45 | | | | |
 | *untrained ViT-B/16* | −0.136 | | | | |
 
 1. **Only label-supervised ResNet-50 shows a reliable advantage.** CLIP ResNet-50 and VGG-19 are slightly
-   positive but not significant after correction; the rest are at or below 0.
-2. **Training helps every CNN, mostly by removing a penalty.** Every untrained CNN is hurt by grouping
-   (−0.26 to −0.45); training raises all 8 CNNs by 0.12-0.40, but only ResNet-50 ends clearly above 0.
-3. **The training objective matters.** On the same architecture: labels +0.11, captions +0.04, no labels
-   (DINO) −0.15, shape bias (Stylized-ImageNet) −0.15. A shape-biased network does not group more.
+   positive but not significant after correction; the rest—including both numerosity-trained ResNet-50
+   conditions—are at or below 0.
+2. **ImageNet training helps every CNN, whereas direct numerosity training does not produce a grouping advantage.**
+   Every untrained CNN is hurt by grouping (−0.26 to −0.45); ImageNet/CLIP/DINO/SIN training raises all 8
+   CNNs by 0.12–0.40, though only ImageNet-labeled ResNet-50 ends clearly above 0. In contrast, training
+   ResNet-50 from scratch on dot numerosity substantially sharpened dot discrimination precision across every
+   arrangement at `avgpool` (random *w* 0.032 mixed / 0.034 random-only, grid *w* 0.039 / 0.042, grouped *w*
+   0.051 / 0.059, vs. 0.081–0.106 untrained and 0.108–0.122 ImageNet, `decode_r` >= 0.993), but improved random
+   arrays even more than grouped arrays, leaving the grouping advantage negative (−0.462 mixed, −0.547
+   random-only) and decreasing across layers (slope −0.421, −0.586).
+3. **The training objective matters.** On the same ResNet-50 architecture: ImageNet labels +0.112*,
+   captions +0.040, no labels (DINO) −0.150, shape bias (Stylized-ImageNet) −0.151, from-scratch
+   numerosity regression −0.462 (mixed) and −0.547 (random-only). Note that under the expanded 13-model
+   Holm correction, DINO's `vs_untrained` difference (+0.116, raw *p* = 0.0086) has Holm *p* = 0.052
+   (compared to 0.035 in the original 11-model subset).
 4. **Transformers go the other way.** Pretrained ViT and DINOv2 are worse than the untrained ViT. CLIP ViT
    starts very negative at the patch embedding and climbs steadily, but ends below 0.
-5. **CNNs share one depth profile.** Near 0 at the first layer, a dip mid-network, a recovery late; only
-   ResNet-50 recovers above 0.
-6. **The H2a depth effect is positive in all 17 networks** (0.004-0.07 of network depth), and the
-   untrained ones show values as large as the trained ones (0.03-0.07). It is architectural.
-7. **No network shows it for clip art or photos.**
+5. **CNNs share one depth profile for natural-image models, while numerosity-trained ResNet-50 diverges late.**
+   ImageNet-style CNNs sit near 0 at the first layer, dip mid-network, and recover late (only ImageNet
+   ResNet-50 recovers above 0); numerosity-trained ResNet-50 models decline steadily from `conv1` toward
+   `avgpool` on this metric because random-array precision outpaces grouped-array precision in late layers.
+6. **The H2a depth effect is positive in all 19 networks** (0.004–0.070 of network depth), and the
+   untrained ones show values as large as the trained ones (0.031–0.068). It is architectural.
+7. **No network shows a grouping advantage for clip art or photos.** Numerosity-trained models also improve
+   clip art precision (*w* 0.155–0.213 vs. 0.274–0.333 untrained) without yielding a grouping advantage
+   (−0.125 mixed, −0.101 random-only).
 
-![Model comparison](docs/figures/model_comparison.png)
-![Advantage over relative depth by model group](docs/figures/advantage_by_depth_models.png)
+![Model comparison across 13 trained models and untrained baselines (dots and clip art, last layer)](docs/figures/model_comparison.png)
+![Grouping advantage over relative depth across all model groups including numerosity-trained ResNet-50](docs/figures/advantage_by_depth_models.png)
 
 **In one paragraph.** A frozen, ImageNet-supervised ResNet-50 shows a groupitizing advantage for dot
 arrays, about two-thirds of the human effect, emerging only in late layers and absent before training.
-Across 11 networks, untrained CNNs are hurt by grouping; training removes most of that penalty, but only
-label-supervised ResNet-50 ends with a reliable benefit, and self-supervised, shape-biased and
-transformer models do not show it. No network shows it for clip art or natural photos. Group count is
-decoded deeper than total count in every network, trained or not, so that reflects architecture rather
-than learning.
+Across 13 trained networks, ImageNet/caption/self-supervised training reduces the grouping penalty seen in
+untrained CNNs (with only label-supervised ResNet-50 ending reliably positive), whereas training ResNet-50
+from scratch directly on dot numerosity (1–16) sharply improves overall dot precision without producing a
+human-like grouping advantage on either dots (−0.462 mixed, −0.547 random-only) or clip art (−0.125, −0.101).
+No network shows a grouping advantage for clip art or natural photos, and group count decodes deeper than
+total count across all 19 networks regardless of training.
 
 ## 7. Limits
 
@@ -455,6 +485,8 @@ Start with `results/core/summary.md` and `results/models/summary.md`.
 | `results/<run>/weber_summary.csv` | mean *w* per model, item, layer, arrangement |
 | `results/<run>/advantage.csv` | log(w_random / w_structured) per seed, model, layer |
 | `results/models/models.csv` | one row per network, every test (section 5) |
+| `docs/model_comparison_results/` | published 19-network combined tables (`models.csv`, `summary.md`, `weber_summary.csv`, `hypotheses.csv`, `advantage.csv`) |
+| `docs/developmental_results/` | published 10-seed developmental (`1–16`) & OOD (`18–30`) tables, tidy CSV, and figures |
 | `seed<k>/core_weber*.csv` | per seed and layer: `weber_w`, `weber_w_raw`, `choice_acc`, `decode_r`, `b_size`, `b_spacing`, `at_bound` |
 | `seed<k>/core_groupcount*.csv` | `r_group_count`, `r_total` (partial correlations) |
 | `results/photos/core_photo_test*.csv` | photo permutation test: `advantage`, `p_greater`, null 2.5-97.5% |
@@ -477,7 +509,7 @@ docs/figures/ copies of the result figures shown in section 6
 ## 11. Unit tests
 
 ```bash
-.venv/Scripts/python -m pytest -q          # 51 tests, under a minute
+.venv/Scripts/python -m pytest -q          # 66 tests, under a minute
 ```
 
 These check the code, not the hypotheses: each feeds in a case with a known answer.
@@ -780,7 +812,7 @@ The developmental experiment (`docs/developmental_results/`) evaluates models se
 * **Result locations:**
   * Raw per-seed evaluation outputs: `results/models_numerosity/seed<k>/`
   * Combined tables & figures: `results/models_numerosity/combined/`
-  * Published tables & figures (only after full multi-seed PACE evaluation via `publish-models`): `docs/model_comparison_results/` and `docs/figures/{model_comparison,advantage_by_depth_models}.png`
+  * Published tables & figures (published from PACE via `publish-models`): `docs/model_comparison_results/` and `docs/figures/{model_comparison,advantage_by_depth_models}.png`
 
 **PACE execution commands (`ice-gpu` A100):**
 
